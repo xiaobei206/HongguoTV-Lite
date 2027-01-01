@@ -312,10 +312,34 @@ class LiteActivity : Activity() {
         panelMode = PanelMode.PLAYBACK
         panel.visibility = View.VISIBLE
         panel.removeAllViews()
-        panel.addView(text("播放菜单", 26f, Color.WHITE, true))
+        val menuContent = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+        }
+        val scroll = ScrollView(this).apply {
+            isFillViewport = false
+            isFocusable = false
+            addView(
+                menuContent,
+                ScrollView.LayoutParams(
+                    ScrollView.LayoutParams.MATCH_PARENT,
+                    ScrollView.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+        }
+        val maxMenuHeight = (resources.displayMetrics.heightPixels - dp(112)).coerceAtLeast(dp(280))
+        panel.addView(
+            scroll,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                maxMenuHeight,
+            ),
+        )
+        menuContent.addView(text("播放菜单", 26f, Color.WHITE, true))
         val seriesTitle = playback.page?.series?.title?.takeIf { it.isNotBlank() }
             ?: model.history.list.firstOrNull { it.seriesID == playback.seriesID }?.title.orEmpty()
-        panel.addView(
+        menuContent.addView(
             text(
                 buildString {
                     if (seriesTitle.isNotBlank()) append(seriesTitle).append(" · ")
@@ -328,9 +352,9 @@ class LiteActivity : Activity() {
             fullWidthParams(),
         )
         if (statusOverride.startsWith("正在切换到")) {
-            panel.addView(text(statusOverride, 14f, Color.rgb(205, 255, 105)))
+            menuContent.addView(text(statusOverride, 14f, Color.rgb(205, 255, 105)))
         }
-        panel.addView(spacer(8))
+        menuContent.addView(spacer(8))
 
         val transportRow = horizontalRow()
         transportRow.addView(playbackButton("pause", if (playback.video.wantsToPlay) "暂停" else "继续播放") {
@@ -339,7 +363,7 @@ class LiteActivity : Activity() {
         }, weightedParams())
         transportRow.addView(button("快退 10 秒") { playback.skip(-10.0) }, weightedParams())
         transportRow.addView(button("快进 10 秒") { playback.skip(10.0) }, weightedParams())
-        panel.addView(transportRow)
+        menuContent.addView(transportRow)
 
         val episodeRow = horizontalRow()
         episodeRow.addView(playbackButton("previous", "上一集") {
@@ -354,11 +378,11 @@ class LiteActivity : Activity() {
         }.apply {
             isEnabled = playback.hasNext
         }, weightedParams())
-        panel.addView(spacer(4))
-        panel.addView(episodeRow)
+        menuContent.addView(spacer(4))
+        menuContent.addView(episodeRow)
 
-        panel.addView(spacer(6))
-        panel.addView(text("播放倍速 · 当前 ${formatSpeed(playback.speed)}", 16f, Color.WHITE, true))
+        menuContent.addView(spacer(6))
+        menuContent.addView(text("播放倍速 · 当前 ${formatSpeed(playback.speed)}", 16f, Color.WHITE, true))
         val speedOptions = listOf(1f, 1.25f, 1.5f, 2f, 2.5f, 3f)
         speedOptions.chunked(3).forEach { rates ->
             val row = horizontalRow()
@@ -369,15 +393,15 @@ class LiteActivity : Activity() {
                     showPlaybackMenu("speed:${rate}")
                 }, weightedParams())
             }
-            panel.addView(row)
+            menuContent.addView(row)
         }
 
         val currentQuality = playback.quality.takeIf { it > 0 }?.let { "${it}P" } ?: "解析中"
-        panel.addView(spacer(6))
-        panel.addView(text("清晰度 · 当前 $currentQuality", 16f, Color.WHITE, true))
+        menuContent.addView(spacer(6))
+        menuContent.addView(text("清晰度 · 当前 $currentQuality", 16f, Color.WHITE, true))
         val qualities = playback.qualities.filter { it > 0 }.distinct().sortedDescending()
         if (qualities.isEmpty()) {
-            panel.addView(text("可选清晰度正在加载；稍后重新打开菜单即可选择。", 13f, Color.LTGRAY))
+            menuContent.addView(text("可选清晰度正在加载；稍后重新打开菜单即可选择。", 13f, Color.LTGRAY))
         } else {
             qualities.chunked(3).forEach { options ->
                 val row = horizontalRow()
@@ -390,16 +414,16 @@ class LiteActivity : Activity() {
                         showPlaybackMenu("quality:${quality}")
                     }, weightedParams())
                 }
-                panel.addView(row)
+                menuContent.addView(row)
             }
         }
 
-        panel.addView(spacer(6))
+        menuContent.addView(spacer(6))
         val exitRow = horizontalRow()
         exitRow.addView(button("隐藏菜单") { panel.visibility = View.GONE }, weightedParams())
         exitRow.addView(button("停止播放") { stopCurrentPlayback() }, weightedParams())
-        panel.addView(spacer(4))
-        panel.addView(
+        menuContent.addView(spacer(4))
+        menuContent.addView(
             playbackButton(
                 "screensaver",
                 "防电视屏保/休眠：${if (preventScreenSaverOnPause) "开启" else "关闭"}",
@@ -413,7 +437,7 @@ class LiteActivity : Activity() {
             },
             fullWidthParams(),
         )
-        panel.addView(exitRow)
+        menuContent.addView(exitRow)
         if (focusKey == null) {
             focusFirstControl()
         } else {
@@ -453,8 +477,8 @@ class LiteActivity : Activity() {
         val playback = app.model?.player
         val active = playback?.isPresented == true
         val state = playback?.state
-        val isPlayingOrLoading = state == PlayerState.Playing ||
-            state == PlayerState.Buffering || state == PlayerState.Resolving
+        val isPlayingOrLoading = playback?.playing == true &&
+            (state == PlayerState.Playing || state == PlayerState.Buffering || state == PlayerState.Resolving)
         val keepAwake = active && state !is PlayerState.Failed &&
             (isPlayingOrLoading || preventScreenSaverOnPause)
         rootView.keepScreenOn = keepAwake
