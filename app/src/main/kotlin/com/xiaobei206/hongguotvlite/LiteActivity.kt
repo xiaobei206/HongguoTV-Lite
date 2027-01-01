@@ -322,6 +322,9 @@ class LiteActivity : Activity() {
             ),
             fullWidthParams(),
         )
+        if (statusOverride.startsWith("正在切换到")) {
+            panel.addView(text(statusOverride, 14f, Color.rgb(205, 255, 105)))
+        }
         panel.addView(spacer(8))
 
         val transportRow = horizontalRow()
@@ -394,7 +397,10 @@ class LiteActivity : Activity() {
         if (focusKey == null) {
             focusFirstControl()
         } else {
-            findTaggedView(panel, "playback:$focusKey")?.requestFocus() ?: focusFirstControl()
+            panel.post {
+                val target = findTaggedView(panel, "playback:$focusKey")
+                if (target == null || !target.requestFocus()) focusFirstControl()
+            }
         }
     }
 
@@ -999,6 +1005,17 @@ class LiteActivity : Activity() {
             // the panel disappeared again 500 ms after any remote key tried to open it.
             if (panelMode == PanelMode.HOME && playerState == PlayerState.Playing && !lastWasPlaying) {
                 panel.visibility = View.GONE
+            }
+            if (panelMode == PanelMode.PLAYBACK && panel.visibility == View.VISIBLE &&
+                playerState == PlayerState.Playing && !lastWasPlaying
+            ) {
+                val focusedTag = panel.findFocus()?.tag as? String
+                val focusKey = focusedTag?.takeIf { it.startsWith("playback:") }
+                    ?.removePrefix("playback:")
+                if (statusOverride.startsWith("正在切换到")) statusOverride = ""
+                // Refresh the actual current quality/speed after a reload without losing
+                // the remote's position in the menu.
+                showPlaybackMenu(focusKey)
             }
             lastWasPlaying = playerState == PlayerState.Playing
         } else {
