@@ -262,6 +262,7 @@ class Player internal constructor(
         private set
     private var sleepJob: Job? = null
     private var ticker: Job? = null
+    private var lastHistoryPersistAtMs = 0L
     private var danmakuFor = "" // the episode whose comments are here, or on their way
     private var danmakuJob: Job? = null
 
@@ -829,6 +830,13 @@ class Player internal constructor(
                     ) prefetch(sp)
                 }
                 progress(persist = false)
+                // Keep the last known resume point durable even if Android kills the TV app
+                // before onStop gets a chance to flush the asynchronous history store.
+                val nowMs = System.currentTimeMillis()
+                if (lastHistoryPersistAtMs == 0L || nowMs - lastHistoryPersistAtMs >= 15_000L) {
+                    app.history.persistNow()
+                    lastHistoryPersistAtMs = nowMs
+                }
             }
         }
     }
