@@ -574,6 +574,15 @@ class LiteActivity : Activity() {
             row2.addView(button("快退 10 秒") { model.player.skip(-10.0) }, weightedParams())
             row2.addView(button("快进 10 秒") { model.player.skip(10.0) }, weightedParams())
             panel.addView(row2)
+            val row3 = horizontalRow()
+            row3.addView(button("上一集") { model.player.step(-1) }.apply {
+                isEnabled = model.player.hasPrevious
+            }, weightedParams())
+            row3.addView(button("下一集") { model.player.step(1) }.apply {
+                isEnabled = model.player.hasNext
+            }, weightedParams())
+            panel.addView(spacer(4))
+            panel.addView(row3)
             panel.addView(spacer(4))
             panel.addView(button("停止播放") {
                 model.player.leave()
