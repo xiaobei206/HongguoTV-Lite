@@ -72,7 +72,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           repository: xiaobei206/openhongguo
-          ref: 1709879da9a20c520e66fc12aeaacadd3419011f
+          ref: 9ff5738d62a633868ad44ff326aa0c2440b8bb9b
           path: .build/openhongguo
 
       - name: Prepare gomobile
@@ -87,7 +87,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          expected="1709879da9a20c520e66fc12aeaacadd3419011f"
+          expected="9ff5738d62a633868ad44ff326aa0c2440b8bb9b"
           actual="$(git -C .build/openhongguo rev-parse HEAD)"
           test "$actual" = "$expected"
           python3 scripts/patch-openhongguo.py .build/openhongguo
