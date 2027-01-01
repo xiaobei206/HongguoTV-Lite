@@ -17,3 +17,11 @@
 - Keep remote focus visible and stable while navigating, changing speed, or changing quality; replace diagnostic toggles with high-contrast remote-selectable controls.
 - Refresh the current quality after the new stream starts while preserving focus.
 - Keep TV playback history and periodic resume-progress persistence, and protect accepted handoff replies across Activity lifecycle changes.
+
+## v0.1.4 — 2027-01-01
+
+- Add a dedicated, scrollable playback menu for TV remotes: confirm/Back opens it; choose play/pause, 10-second seek, previous/next episode, 1×–3× speed, and the currently available video qualities.
+- Keep focus visible and stable after changing speed, quality, or screen-awake settings; highlight the actual active quality.
+- Add a persistent “防电视屏保/休眠” setting and apply keep-screen-on to the Activity window, root view, and video view while playing or when the pause-awake preference is enabled.
+- Keep TV playback history and periodic resume-progress persistence.
+- Build and test against the pinned maintained `xiaobei206/openhongguo` v1.1.4 commit (`9ff5738d`).
