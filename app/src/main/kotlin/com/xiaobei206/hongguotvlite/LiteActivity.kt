@@ -340,8 +340,8 @@ class LiteActivity : Activity() {
             clipChildren = false
             clipToPadding = false
         }
-        // Do not give the ScrollView a screen-height-derived fixed height: that made an
-        // otherwise short menu appear as a nearly full-screen slab.
+        // Keep the overlay wrap-content; a screen-relative fixed height made the menu look
+        // like a nearly full-screen slab even when it contained only a few controls.
         panel.addView(menuContent, fullWidthParams())
 
         menuContent.addView(text("播放控制", 24f, Color.WHITE, true))
