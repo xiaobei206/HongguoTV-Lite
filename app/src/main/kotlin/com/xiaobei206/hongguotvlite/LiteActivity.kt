@@ -406,8 +406,7 @@ class LiteActivity : Activity() {
             qualities.chunked(3).forEach { options ->
                 val row = horizontalRow()
                 options.forEach { quality ->
-                    val selected = playback.preferredQuality == quality ||
-                        (playback.preferredQuality == null && playback.quality == quality)
+                    val selected = playback.quality == quality
                     row.addView(playbackButton("quality:${quality}", (if (selected) "✓ " else "") + "${quality}P") {
                         playback.chooseQuality(quality)
                         statusOverride = "正在切换到 ${quality}P"
