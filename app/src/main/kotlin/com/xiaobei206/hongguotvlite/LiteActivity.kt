@@ -6,11 +6,13 @@ import android.app.ProgressDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.res.ColorStateList
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -90,6 +92,8 @@ class LiteActivity : Activity() {
 
         panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
             setPadding(dp(28), dp(24), dp(28), dp(24))
             background = GradientDrawable().apply {
                 setColor(Color.argb(238, 16, 21, 30))
@@ -181,7 +185,11 @@ class LiteActivity : Activity() {
             KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_BUTTON_B -> {
                 if (event.repeatCount > 0) return true
                 when {
-                    panelMode == PanelMode.DEBUG || panelMode == PanelMode.HISTORY -> {
+                    panelMode != PanelMode.HOME -> {
+                        showHomePanel()
+                        focusFirstControl()
+                    }
+                    active && panel.visibility != View.VISIBLE -> {
                         showHomePanel()
                         focusFirstControl()
                     }
@@ -226,12 +234,16 @@ class LiteActivity : Activity() {
                 return true
             }
 
-            KeyEvent.KEYCODE_MEDIA_NEXT, KeyEvent.KEYCODE_CHANNEL_UP -> {
+            KeyEvent.KEYCODE_MEDIA_NEXT, KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD,
+            KeyEvent.KEYCODE_MEDIA_STEP_FORWARD, KeyEvent.KEYCODE_CHANNEL_UP,
+            KeyEvent.KEYCODE_PAGE_UP -> {
                 if (active) playback?.step(1)
                 return true
             }
 
-            KeyEvent.KEYCODE_MEDIA_PREVIOUS, KeyEvent.KEYCODE_CHANNEL_DOWN -> {
+            KeyEvent.KEYCODE_MEDIA_PREVIOUS, KeyEvent.KEYCODE_MEDIA_SKIP_BACKWARD,
+            KeyEvent.KEYCODE_MEDIA_STEP_BACKWARD, KeyEvent.KEYCODE_CHANNEL_DOWN,
+            KeyEvent.KEYCODE_PAGE_DOWN -> {
                 if (active) playback?.step(-1)
                 return true
             }
@@ -679,6 +691,7 @@ class LiteActivity : Activity() {
                 setTextColor(Color.WHITE)
                 isFocusable = true
                 isChecked = DebugCenter.isEnabled(category)
+                styleCheckboxFocus(this)
                 setOnCheckedChangeListener { _, checked ->
                     DebugCenter.setEnabled(category, checked)
                     refreshDebugLog()
@@ -897,12 +910,100 @@ class LiteActivity : Activity() {
             textSize = 16f
             isAllCaps = false
             isFocusable = true
+            isFocusableInTouchMode = false
+            minHeight = dp(52)
+            setPadding(dp(12), dp(7), dp(12), dp(7))
+            background = focusButtonBackground()
+            setTextColor(
+                ColorStateList(
+                    arrayOf(
+                        intArrayOf(android.R.attr.state_pressed),
+                        intArrayOf(android.R.attr.state_focused),
+                        intArrayOf(),
+                    ),
+                    intArrayOf(Color.rgb(15, 22, 9), Color.rgb(15, 22, 9), Color.WHITE),
+                ),
+            )
+            setOnFocusChangeListener { view, focused -> animateFocusable(view, focused) }
             setOnClickListener { click() }
         }
+
+    /** A clear lime-and-white focus ring, independent of the TV vendor's theme defaults. */
+    private fun focusButtonBackground(): StateListDrawable = StateListDrawable().apply {
+        addState(
+            intArrayOf(android.R.attr.state_pressed),
+            roundedBackground(Color.rgb(164, 224, 49), Color.WHITE, 3),
+        )
+        addState(
+            intArrayOf(android.R.attr.state_focused),
+            roundedBackground(Color.rgb(205, 255, 105), Color.WHITE, 3),
+        )
+        addState(
+            intArrayOf(),
+            roundedBackground(Color.rgb(36, 45, 58), Color.rgb(117, 134, 154), 1),
+        )
+    }
+
+    private fun focusRowBackground(): StateListDrawable = StateListDrawable().apply {
+        addState(
+            intArrayOf(android.R.attr.state_pressed),
+            roundedBackground(Color.rgb(61, 88, 34), Color.rgb(222, 255, 163), 2),
+        )
+        addState(
+            intArrayOf(android.R.attr.state_focused),
+            roundedBackground(Color.rgb(46, 63, 31), Color.rgb(205, 255, 105), 3),
+        )
+        addState(
+            intArrayOf(),
+            roundedBackground(Color.TRANSPARENT, Color.TRANSPARENT, 0),
+        )
+    }
+
+    private fun roundedBackground(fill: Int, stroke: Int, strokeDp: Int): GradientDrawable =
+        GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(9).toFloat()
+            setColor(fill)
+            if (strokeDp > 0) setStroke(dp(strokeDp), stroke)
+        }
+
+    private fun animateFocusable(view: View, focused: Boolean) {
+        view.animate().cancel()
+        view.animate()
+            .scaleX(if (focused) 1.035f else 1f)
+            .scaleY(if (focused) 1.035f else 1f)
+            .setDuration(100L)
+            .start()
+        view.elevation = if (focused) dp(9).toFloat() else dp(1).toFloat()
+    }
+
+    private fun styleCheckboxFocus(checkBox: CheckBox) {
+        checkBox.isFocusable = true
+        checkBox.isFocusableInTouchMode = false
+        checkBox.setPadding(dp(8), dp(5), dp(8), dp(5))
+        checkBox.background = focusRowBackground()
+        checkBox.buttonTintList = ColorStateList(
+            arrayOf(
+                intArrayOf(android.R.attr.state_focused),
+                intArrayOf(android.R.attr.state_checked),
+                intArrayOf(),
+            ),
+            intArrayOf(Color.rgb(205, 255, 105), Color.rgb(168, 224, 99), Color.LTGRAY),
+        )
+        checkBox.setTextColor(
+            ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf()),
+                intArrayOf(Color.rgb(225, 255, 187), Color.WHITE),
+            ),
+        )
+        checkBox.setOnFocusChangeListener { view, focused -> animateFocusable(view, focused) }
+    }
 
     private fun horizontalRow() = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
+        clipChildren = false
+        clipToPadding = false
     }
 
     private fun weightedParams() =
