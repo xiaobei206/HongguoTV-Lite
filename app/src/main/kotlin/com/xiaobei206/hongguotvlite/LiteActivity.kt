@@ -30,12 +30,10 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.media3.ui.PlayerView
-import androidx.compose.runtime.snapshotFlow
 import com.xiaobei206.hongguotvlite.model.PlayerState
 import com.xiaobei206.hongguotvlite.playback.PlaybackService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
@@ -609,17 +607,25 @@ class LiteActivity : Activity() {
                 val currentServer = app.handoffServer
                 try {
                     val observed = withTimeoutOrNull(34_000L) {
-                        snapshotFlow {
-                            Triple(
-                                model.player.state,
-                                model.player.isPresented,
-                                handoffGeneration == handoffToken &&
-                                    model.player.seriesID == request.seriesId &&
-                                    model.player.number == request.episode,
-                            )
-                        }.first { (playerState, presented, sameTask) ->
-                            !sameTask || !presented || playerState == PlayerState.Idle ||
-                                playerState == PlayerState.Playing || playerState is PlayerState.Failed
+                        // Use ExoPlayer's live state as a fallback for older TV firmware where
+                        // the rendered player can start before the model's snapshot state settles.
+                        // We still require the same transfer to own the player and fail fast on
+                        // cancellation/error; this does not acknowledge a merely received request.
+                        while (true) {
+                            val currentPlayer = model.player
+                            val playerState = currentPlayer.state
+                            val sameTask = handoffGeneration == handoffToken &&
+                                currentPlayer.seriesID == request.seriesId &&
+                                currentPlayer.number == request.episode
+                            val presented = currentPlayer.isPresented
+                            when {
+                                !sameTask || !presented || playerState == PlayerState.Idle ||
+                                    playerState is PlayerState.Failed ->
+                                    return@withTimeoutOrNull Triple(playerState, presented, sameTask)
+                                playerState == PlayerState.Playing || app.video.exo.isPlaying ->
+                                    return@withTimeoutOrNull Triple(PlayerState.Playing, presented, sameTask)
+                                else -> delay(100L)
+                            }
                         }
                     }
                     val state = observed?.first
@@ -676,7 +682,8 @@ class LiteActivity : Activity() {
                     DebugCenter.record(
                         DebugCategory.HANDOFF,
                         "lite_inbound_done handoff_seq=$handoffToken transfer_fp=$transferFp accepted=${result.accepted} " +
-                            "elapsed_ms=$elapsedMs player_state=${state?.javaClass?.simpleName ?: "timeout"}",
+                            "elapsed_ms=$elapsedMs player_state=${state?.javaClass?.simpleName ?: "timeout"} " +
+                            "exo_playing=${app.video.exo.isPlaying} current_presented=${model.player.isPresented}",
                     )
                     com.xiaobei206.hongguotvlite.cast.TvHandoffResultRecord.save(
                         context = applicationContext,
