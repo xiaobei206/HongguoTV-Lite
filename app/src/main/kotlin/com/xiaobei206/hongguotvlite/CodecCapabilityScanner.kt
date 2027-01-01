@@ -27,17 +27,10 @@ object CodecCapabilityScanner {
             hardware = Build.HARDWARE,
             apiLevel = Build.VERSION.SDK_INT,
         )
-        val prefs = context.getSharedPreferences("display_calibration", Context.MODE_PRIVATE)
-        val surfaceMode = VideoSurfaceMode.fromId(
-            prefs.getString("video_surface_mode", VideoSurfaceMode.AUTO.id),
-        )
-        val calibrationDefault = DisplayCalibration(
-            videoScalePercent = prefs.getInt("video_scale_percent", 100),
-            videoLeftExpandSteps = prefs.getInt("video_left_expand_steps", 0),
-            videoRightExpandSteps = prefs.getInt("video_right_expand_steps", 0),
-            videoTopExpandSteps = prefs.getInt("video_top_expand_steps", 0),
-            videoBottomExpandSteps = prefs.getInt("video_bottom_expand_steps", 0),
-        ).isDefault(CalibrationTarget.VIDEO)
+        // Lite deliberately omits the display-calibration UI. Use the default
+        // surface policy and keep this inventory independent of Next-only settings.
+        val surfaceMode = VideoSurfaceMode.AUTO
+        val calibrationDefault = true
         val useSurfaceView = MediaCodecQueueingPolicy.shouldUseSurfaceView(
             manufacturer = Build.MANUFACTURER,
             model = Build.MODEL,
