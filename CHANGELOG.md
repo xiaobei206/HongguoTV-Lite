@@ -1,5 +1,11 @@
 # Release notes
 
+## v0.1.5 — 2027-01-01
+
+- Replace the full-screen-height playback option grid with a compact TV HUD.
+- Cycle playback speed and available quality from single controls, keeping the overlay small and remote-friendly.
+- Make Back close the HUD first and then return to the Lite home screen on the next press; add a direct “返回首页” control.
+
 ## v0.1.2 — 2027-01-01
 
 - Build against the latest `xiaobei206/openhongguo` fork, v1.1.4 (`9ff5738d`).
