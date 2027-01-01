@@ -23,7 +23,7 @@ if (packagingRequested && patchedOpenhongguoAarFile?.isFile != true) {
 
 android {
     namespace = "com.xiaobei206.hongguotvlite"
-    compileSdk = 37
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.xiaobei206.hongguotvlite"

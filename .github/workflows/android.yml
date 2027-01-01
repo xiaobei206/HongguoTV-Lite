@@ -45,7 +45,7 @@ jobs:
           set +o pipefail
           yes | "$sdkmanager" --licenses >/dev/null
           set -o pipefail
-          "$sdkmanager" --channel=3 --install "platforms;android-37" "build-tools;37.0.0" "platform-tools" "ndk;27.2.12479018"
+          "$sdkmanager" --install "platforms;android-36" "build-tools;36.0.0" "platform-tools" "ndk;27.2.12479018"
           echo "ANDROID_NDK_HOME=$sdk/ndk/27.2.12479018" >> "$GITHUB_ENV"
 
       - name: Checkout pinned OpenHongGuo SDK
