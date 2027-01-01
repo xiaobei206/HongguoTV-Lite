@@ -1,5 +1,11 @@
 # Release notes
 
+## v0.1.8 — 2027-01-01
+
+- Move playback controls from the center panel to a slim, full-width bottom HUD inspired by hongguoTV-next.
+- Put playback, 10-second seeking, episode navigation, speed, quality, pause screen-saver, home, and hide actions in one horizontally scrollable remote-friendly row.
+- Restore the centered panel geometry when leaving playback controls so home, history, and diagnostics keep their existing layout.
+
 ## v0.1.7 — 2027-01-01
 
 - Fix the Kotlin type-inference error in the handoff acknowledgement polling loop; keep the timeout and terminal playback states explicitly typed.
