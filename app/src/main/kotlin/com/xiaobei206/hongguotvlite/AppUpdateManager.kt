@@ -493,6 +493,7 @@ internal object AppUpdateManager {
         }
         val destination = File(directory, apkFile.name)
         copyFileAndVerify(apkFile, destination)
+        runCatching { destination.setReadable(true, false) }
         cleanupTemporaryUpdateCopies(directory, keepFileName = destination.name)
         return destination
     }

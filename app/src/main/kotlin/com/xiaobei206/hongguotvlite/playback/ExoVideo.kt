@@ -63,6 +63,24 @@ class ExoVideo(context: Context, registry: StreamRegistry, http: DataSource.Fact
         apiLevel = Build.VERSION.SDK_INT,
     )) "surface_view" else "texture_view"
 
+    @Volatile var inputVideoWidth: Int = 0
+        private set
+    @Volatile var inputVideoHeight: Int = 0
+        private set
+    @Volatile var inputPixelWidthHeightRatio: Float = 1f
+        private set
+    @Volatile var inputRotationDegrees: Int = 0
+        private set
+    @Volatile var outputVideoWidth: Int = 0
+        private set
+    @Volatile var outputVideoHeight: Int = 0
+        private set
+    @Volatile var outputPixelWidthHeightRatio: Float = 1f
+        private set
+    @Volatile var outputUnappliedRotationDegrees: Int = 0
+        private set
+    @Volatile var onVideoGeometryChanged: (() -> Unit)? = null
+
     init {
         exo.addAnalyticsListener(object : AnalyticsListener {
             override fun onBandwidthEstimate(eventTime: AnalyticsListener.EventTime, totalLoadTimeMs: Int, totalBytesLoaded: Long, bitrateEstimate: Long) {
@@ -70,6 +88,13 @@ class ExoVideo(context: Context, registry: StreamRegistry, http: DataSource.Fact
             }
             override fun onVideoInputFormatChanged(eventTime: AnalyticsListener.EventTime, format: androidx.media3.common.Format, decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?) {
                 PlaybackDiagnostics.onVideoFormat(format)
+                if (format.width > 0 && format.height > 0) {
+                    inputVideoWidth = format.width
+                    inputVideoHeight = format.height
+                    inputPixelWidthHeightRatio = format.pixelWidthHeightRatio.takeIf { it.isFinite() && it > 0f } ?: 1f
+                    inputRotationDegrees = format.rotationDegrees
+                    onVideoGeometryChanged?.invoke()
+                }
                 playbackDebugLog {
                     val color = format.colorInfo?.let {
                         "cs=${it.colorSpace},cr=${it.colorRange},ct=${it.colorTransfer},luma_bits=${it.lumaBitdepth},chroma_bits=${it.chromaBitdepth}"
@@ -78,7 +103,8 @@ class ExoVideo(context: Context, registry: StreamRegistry, http: DataSource.Fact
                         "reuse_result=${it.result},discard_reasons=${it.discardReasons},decoder=${it.decoderName}"
                     } ?: "reuse=none"
                     "VIDEO_FORMAT mime=${format.sampleMimeType.orEmpty()} codecs=${format.codecs.orEmpty()} " +
-                        "size=${format.width}x${format.height} fps=${format.frameRate} bitrate=${format.bitrate} " +
+                        "size=${format.width}x${format.height} par=${format.pixelWidthHeightRatio} " +
+                        "rot=${format.rotationDegrees} fps=${format.frameRate} bitrate=${format.bitrate} " +
                         "color=[$color] $reuse surface=$surfaceKind"
                 }
             }
@@ -164,12 +190,18 @@ class ExoVideo(context: Context, registry: StreamRegistry, http: DataSource.Fact
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 if (videoSize.width > 0 && videoSize.height > 0) {
-                    aspect = videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height
+                    outputVideoWidth = videoSize.width
+                    outputVideoHeight = videoSize.height
+                    outputPixelWidthHeightRatio = videoSize.pixelWidthHeightRatio.takeIf { it.isFinite() && it > 0f } ?: 1f
+                    outputUnappliedRotationDegrees = videoSize.unappliedRotationDegrees
+                    aspect = videoSize.width * outputPixelWidthHeightRatio / videoSize.height
                     playbackDebugLog {
                         "VIDEO_SIZE output=${videoSize.width}x${videoSize.height} " +
-                            "par=${videoSize.pixelWidthHeightRatio} aspect=$aspect surface=$surfaceKind"
+                            "par=$outputPixelWidthHeightRatio unapplied_rot=$outputUnappliedRotationDegrees " +
+                            "aspect=$aspect surface=$surfaceKind"
                     }
                     listener?.aspectChanged(aspect)
+                    onVideoGeometryChanged?.invoke()
                 }
             }
 
@@ -257,12 +289,27 @@ class ExoVideo(context: Context, registry: StreamRegistry, http: DataSource.Fact
     override fun load(item: VideoItem, start: Double) {
         clearQueuedNext()
         PlaybackDiagnostics.resetMedia()
+        resetGeometry()
         loadStartedAtMs = SystemClock.elapsedRealtime()
         exo.setMediaItem(buildMediaItem(item), (start * 1000).toLong().coerceAtLeast(0))
         exo.prepare()
     }
 
+    private fun resetGeometry() {
+        inputVideoWidth = 0
+        inputVideoHeight = 0
+        inputPixelWidthHeightRatio = 1f
+        inputRotationDegrees = 0
+        outputVideoWidth = 0
+        outputVideoHeight = 0
+        outputPixelWidthHeightRatio = 1f
+        outputUnappliedRotationDegrees = 0
+        aspect = 9f / 16f
+        onVideoGeometryChanged?.invoke()
+    }
+
     override fun clear() {
+        resetGeometry()
         exo.stop()
         exo.clearMediaItems()
     }

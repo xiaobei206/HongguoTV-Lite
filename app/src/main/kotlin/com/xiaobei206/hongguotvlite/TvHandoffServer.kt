@@ -252,6 +252,11 @@ class TvHandoffServer(context: Context) {
                 runCatching { serverSocket?.close() }
                 serverSocket = null
                 boundPortSnapshot = 0
+                runOnNsdThread {
+                    serverPort = 0
+                    reregisterNeeded = false
+                    unregisterServiceLocked()
+                }
                 if (wasRunning) {
                     Log.e(TAG, "TCP receiver stopped", e)
                     serverDebug { "tcp_stopped error_types=${DebugCenter.errorTypeChain(e)}" }

@@ -311,6 +311,9 @@ class Player internal constructor(
             preferAvcForCurrentEpisode = false
             decoderFallbackQuality = null
             availableStreams = emptyList()
+            sourceWidth = 0
+            sourceHeight = 0
+            sourceBitrate = 0L
         }
         if (seriesID != this.seriesID) wide = false // another series may be shot the other way
         this.seriesID = seriesID

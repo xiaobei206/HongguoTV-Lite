@@ -36,6 +36,7 @@ import com.xiaobei206.hongguotvlite.model.PlayerState
 import com.xiaobei206.hongguotvlite.playback.PlaybackService
 import com.xiaobei206.hongguotvlite.playback.VideoAspectMode
 import com.xiaobei206.hongguotvlite.playback.calculateVideoViewportSize
+import com.xiaobei206.hongguotvlite.playback.resolveAutoVideoAspectRatio
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
@@ -56,11 +57,17 @@ class LiteActivity : Activity() {
     private var lastWasPlaying = false
     private var preventScreenSaverOnPause = true
     private var videoAspectMode = VideoAspectMode.AUTO
+    private var usingTextureSurface = false
+    private var lastAppliedRatioSignature = ""
+    private var lastHudEpisodeKey = ""
     private var debugLogView: TextView? = null
+    private var activeUpdateProgress: ProgressDialog? = null
     private val updateCheckRunning = AtomicBoolean(false)
+    private val updateDownloadRunning = AtomicBoolean(false)
     private val handler = Handler(Looper.getMainLooper())
     private var backArmedUntilMs = 0L
     private var lastBackHandledAtMs = 0L
+    private val consumedDownKeys = HashSet<Int>()
 
     private enum class PanelMode { HOME, PLAYBACK, HISTORY, DEBUG }
 
@@ -74,9 +81,7 @@ class LiteActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-        window.decorView.systemUiVisibility =
-            View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
-                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+        applyImmersiveFullscreen()
 
         app = application as TvApplication
         val displayPreferences = getSharedPreferences("lite_display_settings", MODE_PRIVATE)
@@ -87,15 +92,7 @@ class LiteActivity : Activity() {
 
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         rootView = root
-        // Use the same explicit PlayerView layout as Next: this pins the initial surface
-        // type and fit resize mode instead of relying on theme/programmatic defaults.
-        playerView = (layoutInflater.inflate(R.layout.tv_player_view_surface, root, false) as PlayerView).apply {
-            useController = false
-            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-            setShutterBackgroundColor(Color.BLACK)
-            setKeepScreenOn(false)
-            player = if (::app.isInitialized) runCatching { app.video.exo }.getOrNull() else null
-        }
+        playerView = inflatePlayerView(useTexture = false, parent = root)
         root.addView(
             playerView,
             FrameLayout.LayoutParams(
@@ -106,6 +103,13 @@ class LiteActivity : Activity() {
         )
         root.addOnLayoutChangeListener { view, _, _, _, _, oldLeft, oldTop, oldRight, oldBottom ->
             if (view.width != oldRight - oldLeft || view.height != oldBottom - oldTop) {
+                applyVideoAspectMode()
+            }
+        }
+        app.video.onVideoGeometryChanged = {
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                ensureSurfaceSupportsRotation()
                 applyVideoAspectMode()
             }
         }
@@ -130,9 +134,23 @@ class LiteActivity : Activity() {
         renderPlaybackState()
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) applyImmersiveFullscreen()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun applyImmersiveFullscreen() {
+        window.decorView.systemUiVisibility =
+            View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+    }
+
     override fun onResume() {
         super.onResume()
+        applyImmersiveFullscreen()
         app.handoffServer?.let { server ->
+            server.start()
             server.updateListener(if (server.enabled) ::handleHandoffRequest else null)
             server.setForeground(true)
         }
@@ -178,6 +196,10 @@ class LiteActivity : Activity() {
     }
 
     override fun onDestroy() {
+        handler.removeCallbacks(ticker)
+        runCatching { activeUpdateProgress?.dismiss() }
+        activeUpdateProgress = null
+        if (::app.isInitialized) app.video.onVideoGeometryChanged = null
         if (::playerView.isInitialized) runCatching { playerView.player = null }
         super.onDestroy()
     }
@@ -187,7 +209,14 @@ class LiteActivity : Activity() {
      * delivers the remote to the video surface instead of the Activity's key listener.
      */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.action == KeyEvent.ACTION_DOWN && handleRemoteKey(event)) return true
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            if (handleRemoteKey(event)) {
+                consumedDownKeys.add(event.keyCode)
+                return true
+            }
+        } else if (event.action == KeyEvent.ACTION_UP) {
+            if (consumedDownKeys.remove(event.keyCode)) return true
+        }
         return super.dispatchKeyEvent(event)
     }
 
@@ -370,6 +399,7 @@ class LiteActivity : Activity() {
         }
 
         panelMode = PanelMode.PLAYBACK
+        lastHudEpisodeKey = "${playback.seriesID.orEmpty()}#${playback.number}"
         setPanelPlacement(playback = true)
         panel.visibility = View.VISIBLE
         panel.removeAllViews()
@@ -565,10 +595,50 @@ class LiteActivity : Activity() {
     private fun videoAspectButtonLabel(): String =
         videoAspectMode.buttonLabel.replaceFirst("比例:", "画面比例 · ")
 
+    private fun inflatePlayerView(useTexture: Boolean, parent: ViewGroup): PlayerView {
+        usingTextureSurface = useTexture
+        app.video.surfaceKind = if (useTexture) "texture_view" else "surface_view"
+        val layoutRes = if (useTexture) R.layout.tv_player_view_texture else R.layout.tv_player_view_surface
+        return (layoutInflater.inflate(layoutRes, parent, false) as PlayerView).apply {
+            useController = false
+            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+            setShutterBackgroundColor(Color.BLACK)
+            setKeepScreenOn(false)
+            player = app.video.exo
+        }
+    }
+
     /**
-     * Apply a centered video viewport. Automatic mode fits the actual stream without stretching;
-     * a manual ratio constrains the viewport and fills it to help correct incorrect stream metadata.
-     * The selected mode is TV-local and survives app restarts.
+     * A SurfaceView cannot apply every 90/270-degree transform. Switch only when the renderer
+     * explicitly reports an unapplied rotation; keep SurfaceView for ordinary playback.
+     */
+    private fun ensureSurfaceSupportsRotation() {
+        if (usingTextureSurface || !::rootView.isInitialized || !::playerView.isInitialized) return
+        val degrees = ((app.video.outputUnappliedRotationDegrees % 360) + 360) % 360
+        if (degrees != 90 && degrees != 270) return
+        val index = rootView.indexOfChild(playerView).takeIf { it >= 0 } ?: 0
+        val oldParams = playerView.layoutParams ?: FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            Gravity.CENTER,
+        )
+        val oldKeepScreenOn = playerView.keepScreenOn
+        runCatching { playerView.player = null }
+        rootView.removeView(playerView)
+        playerView = inflatePlayerView(useTexture = true, parent = rootView).apply {
+            keepScreenOn = oldKeepScreenOn
+        }
+        rootView.addView(playerView, index, oldParams)
+        DebugCenter.record(
+            DebugCategory.PLAYBACK,
+            "surface_switched_to_texture_for_rotation rot=${app.video.outputUnappliedRotationDegrees}",
+        )
+    }
+
+    /**
+     * Apply a centered video viewport. AUTO derives the intended display ratio from the source
+     * metadata and container format, avoiding corrupted dimensions reported by some TV decoders.
+     * A manual ratio remains an explicit user override and the selected mode survives restarts.
      */
     private fun applyVideoAspectMode() {
         if (!::playerView.isInitialized || !::rootView.isInitialized) return
@@ -576,7 +646,23 @@ class LiteActivity : Activity() {
         val containerHeight = rootView.height
         if (containerWidth <= 0 || containerHeight <= 0) return
 
-        val targetRatio = videoAspectMode.targetRatio
+        val modelPlayer = app.model?.player
+        val autoRatio = if (modelPlayer?.isPresented == true) {
+            resolveAutoVideoAspectRatio(
+                sourceWidth = modelPlayer.sourceWidth,
+                sourceHeight = modelPlayer.sourceHeight,
+                inputWidth = app.video.inputVideoWidth,
+                inputHeight = app.video.inputVideoHeight,
+                inputPixelWidthHeightRatio = app.video.inputPixelWidthHeightRatio,
+                inputRotationDegrees = app.video.inputRotationDegrees,
+                outputWidth = app.video.outputVideoWidth,
+                outputHeight = app.video.outputVideoHeight,
+                outputPixelWidthHeightRatio = app.video.outputPixelWidthHeightRatio,
+                outputUnappliedRotationDegrees = app.video.outputUnappliedRotationDegrees,
+                surfaceCanRotate = usingTextureSurface,
+            )
+        } else null
+        val targetRatio = videoAspectMode.targetRatio ?: autoRatio
         val viewport = calculateVideoViewportSize(containerWidth, containerHeight, targetRatio)
         if (viewport.width <= 0 || viewport.height <= 0) return
 
@@ -586,7 +672,6 @@ class LiteActivity : Activity() {
             AspectRatioFrameLayout.RESIZE_MODE_FILL
         }
         if (playerView.resizeMode != desiredResizeMode) playerView.resizeMode = desiredResizeMode
-
         val params = (playerView.layoutParams as? FrameLayout.LayoutParams)
             ?: FrameLayout.LayoutParams(viewport.width, viewport.height, Gravity.CENTER)
         var changed = false
@@ -598,6 +683,20 @@ class LiteActivity : Activity() {
             changed = true
         }
         if (changed) playerView.layoutParams = params
+        val signature = "${videoAspectMode.id}|${viewport.width}x${viewport.height}|$desiredResizeMode|" +
+            "${modelPlayer?.sourceWidth ?: 0}x${modelPlayer?.sourceHeight ?: 0}|" +
+            "${app.video.inputVideoWidth}x${app.video.inputVideoHeight}:${app.video.inputPixelWidthHeightRatio}:${app.video.inputRotationDegrees}|" +
+            "${app.video.outputVideoWidth}x${app.video.outputVideoHeight}:${app.video.outputPixelWidthHeightRatio}:${app.video.outputUnappliedRotationDegrees}|" +
+            app.video.surfaceKind
+        if (signature != lastAppliedRatioSignature) {
+            lastAppliedRatioSignature = signature
+            DebugCenter.record(
+                DebugCategory.PLAYBACK,
+                "video_viewport_applied mode=${videoAspectMode.id} auto_ratio=$autoRatio target_ratio=$targetRatio " +
+                    "viewport=${viewport.width}x${viewport.height} container=${containerWidth}x${containerHeight} " +
+                    "resize=$desiredResizeMode surface=${app.video.surfaceKind}",
+            )
+        }
     }
 
     private fun formatSpeed(speed: Float): String =
@@ -841,6 +940,7 @@ class LiteActivity : Activity() {
                         Toast.LENGTH_LONG,
                     ).show()
                     runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
                         statusOverride = if (result.accepted) "" else "接力失败：${result.message}"
                         if (result.accepted) {
                             panel.visibility = View.GONE
@@ -946,6 +1046,7 @@ class LiteActivity : Activity() {
     }
 
     private fun showHistoryPanel() {
+        setPanelPlacement(playback = false)
         val model = app.model
         panelMode = PanelMode.HISTORY
         panel.removeAllViews()
@@ -1036,6 +1137,7 @@ class LiteActivity : Activity() {
     }
 
     private fun showDebugPanel() {
+        setPanelPlacement(playback = false)
         panelMode = PanelMode.DEBUG
         panel.removeAllViews()
         panel.addView(text("调试中心", 26f, Color.WHITE, true))
@@ -1096,6 +1198,12 @@ class LiteActivity : Activity() {
         append("player_state=").append(model?.player?.state?.javaClass?.simpleName ?: "unavailable")
             .append(" series_fp=").append(DebugCenter.shortFingerprint(model?.player?.seriesID))
             .append(" episode=").append(model?.player?.number ?: 0).append("\n")
+        append("video_aspect_mode=").append(videoAspectMode.id)
+            .append(" surface=").append(app.video.surfaceKind)
+            .append(" viewport=").append(if (::playerView.isInitialized) "${playerView.width}x${playerView.height}" else "0x0")
+            .append(" source=").append("${model?.player?.sourceWidth ?: 0}x${model?.player?.sourceHeight ?: 0}")
+            .append(" input=").append("${app.video.inputVideoWidth}x${app.video.inputVideoHeight}(par=${app.video.inputPixelWidthHeightRatio},rot=${app.video.inputRotationDegrees})")
+            .append(" output=").append("${app.video.outputVideoWidth}x${app.video.outputVideoHeight}(par=${app.video.outputPixelWidthHeightRatio},urot=${app.video.outputUnappliedRotationDegrees})\n")
         if (app.startupError.isNotBlank()) append("startup_error=").append(app.startupError).append("\n")
     }
 
@@ -1126,12 +1234,14 @@ class LiteActivity : Activity() {
             return
         }
         if (manual && ::status.isInitialized) statusOverride = "正在检查 GitHub Release 更新……"
+        val appCtx = applicationContext
         Thread({
             try {
                 DebugCenter.record(DebugCategory.UPDATE_INSTALL, "update_check_start current=${BuildConfig.VERSION_NAME}")
-                val info = AppUpdateManager.checkLatest(this, BuildConfig.VERSION_NAME)
+                val info = AppUpdateManager.checkLatest(appCtx, BuildConfig.VERSION_NAME)
                 DebugCenter.record(DebugCategory.UPDATE_INSTALL, "update_check_done remote=${info.version} available=${info.updateAvailable}")
                 runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
                     statusOverride = ""
                     if (info.updateAvailable) {
                         AlertDialog.Builder(this)
@@ -1149,18 +1259,14 @@ class LiteActivity : Activity() {
                     if (panelMode == PanelMode.HOME && panel.visibility == View.VISIBLE) refreshHomeDetails()
                 }
             } catch (error: Exception) {
-                DebugCenter.record(
-                    DebugCategory.UPDATE_INSTALL,
-                    "update_check_failed type=${error.javaClass.simpleName}",
-                )
+                DebugCenter.record(DebugCategory.UPDATE_INSTALL, "update_check_failed type=${error.javaClass.simpleName}")
                 runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
                     statusOverride = ""
                     if (manual) {
-                        AlertDialog.Builder(this)
-                            .setTitle("检查更新失败")
+                        AlertDialog.Builder(this).setTitle("检查更新失败")
                             .setMessage(error.message ?: error.javaClass.simpleName)
-                            .setPositiveButton("确定", null)
-                            .show()
+                            .setPositiveButton("确定", null).show()
                     }
                     if (panelMode == PanelMode.HOME && panel.visibility == View.VISIBLE) refreshHomeDetails()
                 }
@@ -1171,6 +1277,10 @@ class LiteActivity : Activity() {
     }
 
     private fun downloadAndInstall(info: AppUpdateInfo) {
+        if (!updateDownloadRunning.compareAndSet(false, true)) {
+            Toast.makeText(this, "正在下载更新", Toast.LENGTH_SHORT).show()
+            return
+        }
         val progress = ProgressDialog(this).apply {
             setTitle("红果 TV Lite 更新")
             setMessage("正在下载并校验 APK……")
@@ -1178,15 +1288,23 @@ class LiteActivity : Activity() {
             setCancelable(false)
             show()
         }
+        activeUpdateProgress = progress
+        val appCtx = applicationContext
         Thread({
             try {
-                val apk = AppUpdateManager.downloadAndVerify(this, info) { percent ->
-                    runOnUiThread { progress.setMessage("正在下载并校验 APK：$percent%") }
+                val apk = AppUpdateManager.downloadAndVerify(appCtx, info) { percent ->
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed && progress.isShowing) {
+                            progress.setMessage("正在下载并校验 APK：$percent%")
+                        }
+                    }
                 }
                 DebugCenter.recordCritical(DebugCategory.UPDATE_INSTALL, "update_download_verified file=${apk.name} bytes=${apk.length()}")
-                val result = AppUpdateManager.startInstaller(this, apk)
+                val result = AppUpdateManager.startInstaller(appCtx, apk)
                 runOnUiThread {
-                    progress.dismiss()
+                    if (activeUpdateProgress === progress) activeUpdateProgress = null
+                    runCatching { if (progress.isShowing) progress.dismiss() }
+                    if (isFinishing || isDestroyed) return@runOnUiThread
                     val message = when (result) {
                         UpdateInstallResult.INSTALLER_OPENED -> "已打开系统安装器，请确认安装。"
                         UpdateInstallResult.INSTALL_PERMISSION_SETTINGS_OPENED -> "请允许 Lite 安装此来源的应用，然后返回继续。"
@@ -1199,11 +1317,15 @@ class LiteActivity : Activity() {
             } catch (error: Exception) {
                 DebugCenter.record(DebugCategory.UPDATE_INSTALL, "update_download_failed type=${error.javaClass.simpleName}")
                 runOnUiThread {
-                    progress.dismiss()
+                    if (activeUpdateProgress === progress) activeUpdateProgress = null
+                    runCatching { if (progress.isShowing) progress.dismiss() }
+                    if (isFinishing || isDestroyed) return@runOnUiThread
                     AlertDialog.Builder(this).setTitle("下载或校验更新失败")
                         .setMessage(error.message ?: error.javaClass.simpleName)
                         .setPositiveButton("确定", null).show()
                 }
+            } finally {
+                updateDownloadRunning.set(false)
             }
         }, "LiteUpdateDownload").apply { isDaemon = true }.start()
     }
@@ -1218,30 +1340,33 @@ class LiteActivity : Activity() {
                 playerState == PlayerState.Resolving
             )
         applyScreenAwakePolicy()
+        // Stream metadata can change during a seamless transition without a PlayerState change.
+        applyVideoAspectMode()
         if (playingOrLoading) {
-            // Only auto-hide on the transition into playback. If this ran on every tick,
-            // the panel disappeared again 500 ms after any remote key tried to open it.
             if (panelMode == PanelMode.HOME && playerState == PlayerState.Playing && !lastWasPlaying) {
                 panel.visibility = View.GONE
             }
+            val currentHudEpisodeKey = "${model?.player?.seriesID.orEmpty()}#${model?.player?.number ?: 0}"
+            val episodeChangedInHud = currentHudEpisodeKey != lastHudEpisodeKey
             if (panelMode == PanelMode.PLAYBACK && panel.visibility == View.VISIBLE &&
-                playerState == PlayerState.Playing && !lastWasPlaying
+                ((playerState == PlayerState.Playing && !lastWasPlaying) || episodeChangedInHud)
             ) {
                 val focusedTag = panel.findFocus()?.tag as? String
-                val focusKey = focusedTag?.takeIf { it.startsWith("playback:") }
-                    ?.removePrefix("playback:")
+                val focusKey = focusedTag?.takeIf { it.startsWith("playback:") }?.removePrefix("playback:")
                 if (statusOverride.startsWith("正在切换到")) statusOverride = ""
-                // Refresh the actual current quality/speed after a reload without losing
-                // the remote's position in the menu.
                 showPlaybackMenu(focusKey)
             }
             lastWasPlaying = playerState == PlayerState.Playing
         } else {
             if (panelMode == PanelMode.HOME || panelMode == PanelMode.PLAYBACK) {
-                if (panel.visibility != View.VISIBLE && playerState is PlayerState.Failed && panelMode == PanelMode.HOME) {
+                if (playerState is PlayerState.Failed &&
+                    (panel.visibility != View.VISIBLE || panelMode == PanelMode.PLAYBACK)
+                ) {
                     statusOverride = "播放失败：${playerState.message}"
                     showHomePanel()
-                } else if (panel.visibility != View.VISIBLE && lastWasPlaying && panelMode == PanelMode.HOME) {
+                } else if (lastWasPlaying &&
+                    (panel.visibility != View.VISIBLE || panelMode == PanelMode.PLAYBACK)
+                ) {
                     statusOverride = ""
                     showHomePanel()
                 }

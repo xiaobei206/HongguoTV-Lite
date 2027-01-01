@@ -1,5 +1,13 @@
 # Release notes
 
+## v0.1.10 — 2027-01-01
+
+- Fix AUTO aspect-ratio handling for portrait short dramas by deriving the viewport from source metadata and the container format instead of trusting malformed decoder output.
+- Recalculate video geometry on format changes, seamless episode transitions, and player resets; switch to TextureView only when an unapplied quarter-turn rotation requires it.
+- Fix the playback HUD getting stuck on a black screen after playback ends/fails, keep TV key down/up events paired, and refresh the current episode in the open HUD.
+- Recover handoff mDNS registration after TCP listener failure, restore immersive mode after dialogs, and guard update UI callbacks against Activity teardown.
+- Add video geometry to the diagnostic report, harden Android 5/6 APK installer cache permissions, and expand aspect-ratio regression tests.
+
 ## v0.1.9 — 2027-01-01
 
 - Fix vertical short-drama presentation by explicitly using the same PlayerView layout and fit resize mode as Next in automatic mode.

@@ -1,5 +1,7 @@
 package com.xiaobei206.hongguotvlite.playback
 
+import kotlin.math.abs
+
 enum class VideoSurfaceMode(
     val id: String,
     val title: String,
@@ -56,6 +58,57 @@ internal fun calculateVideoViewportSize(
     } else {
         VideoViewportSize(width, (width / targetRatio).toInt().coerceIn(1, height))
     }
+}
+
+
+/**
+ * Selects a trustworthy display ratio for AUTO mode. Older TV decoders can report clamped
+ * output dimensions or a broken pixel-aspect ratio; the input container format and stream
+ * metadata are more useful than blindly trusting the decoder's VideoSize.
+ */
+internal fun resolveAutoVideoAspectRatio(
+    sourceWidth: Int, sourceHeight: Int,
+    inputWidth: Int, inputHeight: Int, inputPixelWidthHeightRatio: Float, inputRotationDegrees: Int,
+    outputWidth: Int, outputHeight: Int, outputPixelWidthHeightRatio: Float,
+    outputUnappliedRotationDegrees: Int, surfaceCanRotate: Boolean,
+): Float? {
+    fun validRatio(width: Float, height: Float): Float? {
+        if (!width.isFinite() || !height.isFinite() || width <= 0f || height <= 0f) return null
+        val ratio = width / height
+        return ratio.takeIf { it.isFinite() && it in 0.1f..10f }
+    }
+    fun normalizedRotation(degrees: Int): Int = ((degrees % 360) + 360) % 360
+    val sourceRatio = if (sourceWidth > 0 && sourceHeight > 0)
+        validRatio(sourceWidth.toFloat(), sourceHeight.toFloat()) else null
+
+    if (inputWidth > 0 && inputHeight > 0) {
+        val rotation = normalizedRotation(inputRotationDegrees)
+        val rotated = rotation == 90 || rotation == 270
+        val par = inputPixelWidthHeightRatio.takeIf { it.isFinite() && it > 0f } ?: 1f
+        val rawWidth = if (rotated) inputHeight.toFloat() else inputWidth.toFloat()
+        val rawHeight = if (rotated) inputWidth.toFloat() else inputHeight.toFloat()
+        val rawRatio = validRatio(rawWidth, rawHeight)
+        val displayWidth = if (rotated) inputHeight.toFloat() else inputWidth.toFloat() * par
+        val displayHeight = if (rotated) inputWidth.toFloat() * par else inputHeight.toFloat()
+        val displayRatio = validRatio(displayWidth, displayHeight)
+        if (sourceRatio != null && rawRatio != null && displayRatio != null) {
+            val rawDifference = abs(rawRatio - sourceRatio) / sourceRatio
+            val parDifference = abs(displayRatio - sourceRatio) / sourceRatio
+            // If API and unscaled container dimensions agree but PAR does not, ignore the corrupt PAR.
+            if (rawDifference <= 0.05f && parDifference > 0.10f) return rawRatio
+        }
+        return displayRatio ?: rawRatio ?: sourceRatio
+    }
+    if (sourceRatio != null) return sourceRatio
+    if (outputWidth > 0 && outputHeight > 0) {
+        val par = outputPixelWidthHeightRatio.takeIf { it.isFinite() && it > 0f } ?: 1f
+        val rotation = normalizedRotation(outputUnappliedRotationDegrees)
+        val rotated = surfaceCanRotate && (rotation == 90 || rotation == 270)
+        val displayWidth = if (rotated) outputHeight.toFloat() else outputWidth.toFloat() * par
+        val displayHeight = if (rotated) outputWidth.toFloat() * par else outputHeight.toFloat()
+        return validRatio(displayWidth, displayHeight)
+    }
+    return null
 }
 
 /**
