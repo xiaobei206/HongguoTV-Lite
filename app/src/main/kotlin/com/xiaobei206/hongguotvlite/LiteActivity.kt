@@ -44,6 +44,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class LiteActivity : Activity() {
     private lateinit var app: TvApplication
     private lateinit var playerView: PlayerView
+    private lateinit var rootView: FrameLayout
     private lateinit var panel: LinearLayout
     private lateinit var status: TextView
     private lateinit var details: TextView
@@ -51,6 +52,7 @@ class LiteActivity : Activity() {
     private var statusOverride = ""
     private var handoffGeneration = 0L
     private var lastWasPlaying = false
+    private var preventScreenSaverOnPause = true
     private var debugLogView: TextView? = null
     private val updateCheckRunning = AtomicBoolean(false)
     private val handler = Handler(Looper.getMainLooper())
@@ -72,10 +74,13 @@ class LiteActivity : Activity() {
                 View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
 
         app = application as TvApplication
+        preventScreenSaverOnPause = getSharedPreferences("lite_display_settings", MODE_PRIVATE)
+            .getBoolean("prevent_screen_saver_on_pause", true)
         DebugCenter.startNewSession()
         DebugCenter.record(DebugCategory.APP_DATA, "HongguoTV Lite started; version=${BuildConfig.VERSION_NAME}")
 
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        rootView = root
         playerView = PlayerView(this).apply {
             useController = false
             setShutterBackgroundColor(Color.BLACK)
@@ -393,6 +398,21 @@ class LiteActivity : Activity() {
         val exitRow = horizontalRow()
         exitRow.addView(button("隐藏菜单") { panel.visibility = View.GONE }, weightedParams())
         exitRow.addView(button("停止播放") { stopCurrentPlayback() }, weightedParams())
+        panel.addView(spacer(4))
+        panel.addView(
+            playbackButton(
+                "screensaver",
+                "防电视屏保/休眠：${if (preventScreenSaverOnPause) "开启" else "关闭"}",
+            ) {
+                preventScreenSaverOnPause = !preventScreenSaverOnPause
+                getSharedPreferences("lite_display_settings", MODE_PRIVATE).edit()
+                    .putBoolean("prevent_screen_saver_on_pause", preventScreenSaverOnPause)
+                    .apply()
+                applyScreenAwakePolicy()
+                showPlaybackMenu("screensaver")
+            },
+            fullWidthParams(),
+        )
         panel.addView(exitRow)
         if (focusKey == null) {
             focusFirstControl()
@@ -421,6 +441,30 @@ class LiteActivity : Activity() {
 
     private fun formatSpeed(speed: Float): String =
         speed.toString().removeSuffix(".0") + "×"
+
+    /**
+     * Keep awake while media is starting/playing. Also allow a persisted user preference to keep
+     * the TV awake during a pause, where some box firmware otherwise launches its screen saver.
+     * Apply to the Activity window and both the root and video views so focus/overlay changes do
+     * not accidentally drop the keep-screen-on flag.
+     */
+    private fun applyScreenAwakePolicy() {
+        if (!::rootView.isInitialized || !::playerView.isInitialized) return
+        val playback = app.model?.player
+        val active = playback?.isPresented == true
+        val state = playback?.state
+        val isPlayingOrLoading = state == PlayerState.Playing ||
+            state == PlayerState.Buffering || state == PlayerState.Resolving
+        val keepAwake = active && state !is PlayerState.Failed &&
+            (isPlayingOrLoading || preventScreenSaverOnPause)
+        rootView.keepScreenOn = keepAwake
+        playerView.keepScreenOn = keepAwake
+        if (keepAwake) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
 
     private fun stopCurrentPlayback() {
         handoffGeneration++
@@ -998,9 +1042,8 @@ class LiteActivity : Activity() {
             playerState == PlayerState.Playing || playerState == PlayerState.Buffering ||
                 playerState == PlayerState.Resolving
             )
+        applyScreenAwakePolicy()
         if (playingOrLoading) {
-            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            playerView.keepScreenOn = true
             // Only auto-hide on the transition into playback. If this ran on every tick,
             // the panel disappeared again 500 ms after any remote key tried to open it.
             if (panelMode == PanelMode.HOME && playerState == PlayerState.Playing && !lastWasPlaying) {
@@ -1019,8 +1062,6 @@ class LiteActivity : Activity() {
             }
             lastWasPlaying = playerState == PlayerState.Playing
         } else {
-            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            playerView.keepScreenOn = false
             if (panelMode == PanelMode.HOME || panelMode == PanelMode.PLAYBACK) {
                 if (panel.visibility != View.VISIBLE && playerState is PlayerState.Failed && panelMode == PanelMode.HOME) {
                     statusOverride = "播放失败：${playerState.message}"
