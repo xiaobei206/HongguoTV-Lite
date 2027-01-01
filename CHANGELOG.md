@@ -1,5 +1,11 @@
 # Release notes
 
+## v0.1.9 — 2027-01-01
+
+- Fix vertical short-drama presentation by explicitly using the same PlayerView layout and fit resize mode as Next in automatic mode.
+- Wire the playback HUD's aspect-ratio control to the actual centered video viewport: automatic/original, 9:16, 16:9, 4:3, and 1:1.
+- Persist the selected ratio on the TV and add viewport/mode regression tests.
+
 ## v0.1.8 — 2027-01-01
 
 - Move playback controls from the center panel to a slim, full-width bottom HUD inspired by hongguoTV-next.

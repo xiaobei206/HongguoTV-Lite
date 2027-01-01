@@ -30,9 +30,12 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.xiaobei206.hongguotvlite.model.PlayerState
 import com.xiaobei206.hongguotvlite.playback.PlaybackService
+import com.xiaobei206.hongguotvlite.playback.VideoAspectMode
+import com.xiaobei206.hongguotvlite.playback.calculateVideoViewportSize
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
@@ -52,6 +55,7 @@ class LiteActivity : Activity() {
     private var handoffGeneration = 0L
     private var lastWasPlaying = false
     private var preventScreenSaverOnPause = true
+    private var videoAspectMode = VideoAspectMode.AUTO
     private var debugLogView: TextView? = null
     private val updateCheckRunning = AtomicBoolean(false)
     private val handler = Handler(Looper.getMainLooper())
@@ -75,15 +79,19 @@ class LiteActivity : Activity() {
                 View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
 
         app = application as TvApplication
-        preventScreenSaverOnPause = getSharedPreferences("lite_display_settings", MODE_PRIVATE)
-            .getBoolean("prevent_screen_saver_on_pause", true)
+        val displayPreferences = getSharedPreferences("lite_display_settings", MODE_PRIVATE)
+        preventScreenSaverOnPause = displayPreferences.getBoolean("prevent_screen_saver_on_pause", true)
+        videoAspectMode = VideoAspectMode.fromId(displayPreferences.getString("video_aspect_mode", "auto"))
         DebugCenter.startNewSession()
         DebugCenter.record(DebugCategory.APP_DATA, "HongguoTV Lite started; version=${BuildConfig.VERSION_NAME}")
 
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         rootView = root
-        playerView = PlayerView(this).apply {
+        // Use the same explicit PlayerView layout as Next: this pins the initial surface
+        // type and fit resize mode instead of relying on theme/programmatic defaults.
+        playerView = (layoutInflater.inflate(R.layout.tv_player_view_surface, root, false) as PlayerView).apply {
             useController = false
+            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
             setShutterBackgroundColor(Color.BLACK)
             setKeepScreenOn(false)
             player = if (::app.isInitialized) runCatching { app.video.exo }.getOrNull() else null
@@ -93,8 +101,14 @@ class LiteActivity : Activity() {
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT,
+                Gravity.CENTER,
             ),
         )
+        root.addOnLayoutChangeListener { view, _, _, _, _, oldLeft, oldTop, oldRight, oldBottom ->
+            if (view.width != oldRight - oldLeft || view.height != oldBottom - oldTop) {
+                applyVideoAspectMode()
+            }
+        }
 
         panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -110,6 +124,7 @@ class LiteActivity : Activity() {
         }
         root.addView(panel, FrameLayout.LayoutParams(dp(560), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         setContentView(root)
+        root.post { applyVideoAspectMode() }
         showHomePanel()
         focusFirstControl()
         renderPlaybackState()
@@ -478,6 +493,20 @@ class LiteActivity : Activity() {
             }
         })
 
+        addControl(playbackButton("aspect", videoAspectButtonLabel()) {
+            videoAspectMode = videoAspectMode.next()
+            getSharedPreferences("lite_display_settings", MODE_PRIVATE).edit()
+                .putString("video_aspect_mode", videoAspectMode.id)
+                .apply()
+            applyVideoAspectMode()
+            DebugCenter.record(
+                DebugCategory.PLAYBACK,
+                "video_aspect_mode_selected id=${videoAspectMode.id} viewport=${playerView.width}x${playerView.height}",
+            )
+            Toast.makeText(this, "画面比例：${videoAspectMode.buttonLabel.substringAfter(':')}", Toast.LENGTH_SHORT).show()
+            showPlaybackMenu("aspect")
+        })
+
         addControl(
             playbackButton(
                 "screensaver",
@@ -531,6 +560,44 @@ class LiteActivity : Activity() {
             }
         }
         return null
+    }
+
+    private fun videoAspectButtonLabel(): String =
+        videoAspectMode.buttonLabel.replaceFirst("比例:", "画面比例 · ")
+
+    /**
+     * Apply a centered video viewport. Automatic mode fits the actual stream without stretching;
+     * a manual ratio constrains the viewport and fills it to help correct incorrect stream metadata.
+     * The selected mode is TV-local and survives app restarts.
+     */
+    private fun applyVideoAspectMode() {
+        if (!::playerView.isInitialized || !::rootView.isInitialized) return
+        val containerWidth = rootView.width
+        val containerHeight = rootView.height
+        if (containerWidth <= 0 || containerHeight <= 0) return
+
+        val targetRatio = videoAspectMode.targetRatio
+        val viewport = calculateVideoViewportSize(containerWidth, containerHeight, targetRatio)
+        if (viewport.width <= 0 || viewport.height <= 0) return
+
+        val desiredResizeMode = if (targetRatio == null) {
+            AspectRatioFrameLayout.RESIZE_MODE_FIT
+        } else {
+            AspectRatioFrameLayout.RESIZE_MODE_FILL
+        }
+        if (playerView.resizeMode != desiredResizeMode) playerView.resizeMode = desiredResizeMode
+
+        val params = (playerView.layoutParams as? FrameLayout.LayoutParams)
+            ?: FrameLayout.LayoutParams(viewport.width, viewport.height, Gravity.CENTER)
+        var changed = false
+        if (params.width != viewport.width) { params.width = viewport.width; changed = true }
+        if (params.height != viewport.height) { params.height = viewport.height; changed = true }
+        if (params.gravity != Gravity.CENTER) { params.gravity = Gravity.CENTER; changed = true }
+        if (params.leftMargin != 0 || params.topMargin != 0 || params.rightMargin != 0 || params.bottomMargin != 0) {
+            params.setMargins(0, 0, 0, 0)
+            changed = true
+        }
+        if (changed) playerView.layoutParams = params
     }
 
     private fun formatSpeed(speed: Float): String =
