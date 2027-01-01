@@ -142,7 +142,7 @@ class LiteActivity : Activity() {
             // The active TCP handoff already has a callback; don't turn it into a false failure
             // just because the Activity was stopped while the receiver was starting playback.
             server.updateListener(null)
-            server.setForeground(false, cancelPendingReplies = !keepPlaybackAlive)
+            server.setForeground(false, cancelPending = !keepPlaybackAlive)
         }
         model?.let {
             runCatching { it.history.persistNow() }
