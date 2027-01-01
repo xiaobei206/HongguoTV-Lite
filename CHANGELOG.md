@@ -1,5 +1,10 @@
 # Release notes
 
+## v0.1.7 — 2027-01-01
+
+- Fix the Kotlin type-inference error in the handoff acknowledgement polling loop; keep the timeout and terminal playback states explicitly typed.
+- Carry forward the v0.1.6 Lite handoff fix: verify the active transfer against ExoPlayer's live playback state, keep false success acknowledgements out, and publish v1-compatible capability and acknowledgement aliases.
+
 ## v0.1.6 — 2027-01-01
 
 - Harden the playback acknowledgement path by confirming the active transfer against both the model state and ExoPlayer's live `isPlaying` signal.
