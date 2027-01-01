@@ -29,9 +29,15 @@ android {
         applicationId = "com.xiaobei206.hongguotvlite"
         minSdk = 21
         targetSdk = 28
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.1.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    // This app is distributed by direct APK sideloading, not through Google Play.
+    // Keep targetSdk 28 for legacy-device behavior and suppress only Play-specific target-SDK lint.
+    lint {
+        disable += "ExpiredTargetSdkVersion"
     }
 
     signingConfigs {
