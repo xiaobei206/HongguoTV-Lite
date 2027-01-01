@@ -28,6 +28,9 @@ class PlaybackService : MediaSessionService() {
         // move between episodes, as the player's swipes do.
         val episodes = object : ForwardingPlayer(app.video.exo) {
             private val extra = listOf(
+                Player.COMMAND_PLAY_PAUSE,
+                Player.COMMAND_SEEK_BACK,
+                Player.COMMAND_SEEK_FORWARD,
                 Player.COMMAND_SEEK_TO_NEXT,
                 Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
                 Player.COMMAND_SEEK_TO_PREVIOUS,
@@ -42,6 +45,35 @@ class PlaybackService : MediaSessionService() {
             override fun hasNextMediaItem() = player.hasNext
 
             override fun hasPreviousMediaItem() = player.hasPrevious
+
+            // Route system/TV remote commands through the same model as the on-screen controls.
+            override fun play() {
+                if (player.isPresented && player.video.hasItem) {
+                    player.video.play()
+                } else {
+                    val recent = model.history.list.firstOrNull() ?: return
+                    val start = if (recent.finished || !recent.position.isFinite()) 0.0
+                        else (recent.position - 3.0).coerceAtLeast(0.0)
+                    player.play(recent.seriesID, recent.episode, start)
+                }
+            }
+
+            override fun pause() {
+                if (player.isPresented) player.video.pause() else super.pause()
+            }
+
+            override fun stop() {
+                player.leave()
+                super.stop()
+            }
+
+            override fun seekBack() {
+                if (player.isPresented) player.skip(-10.0) else super.seekBack()
+            }
+
+            override fun seekForward() {
+                if (player.isPresented) player.skip(10.0) else super.seekForward()
+            }
 
             override fun seekToNext() = player.step(1)
 
