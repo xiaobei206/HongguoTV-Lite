@@ -29,8 +29,8 @@ android {
         applicationId = "com.xiaobei206.hongguotvlite"
         minSdk = 21
         targetSdk = 28
-        versionCode = 8
-        versionName = "0.1.7"
+        versionCode = 9
+        versionName = "0.1.8"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
