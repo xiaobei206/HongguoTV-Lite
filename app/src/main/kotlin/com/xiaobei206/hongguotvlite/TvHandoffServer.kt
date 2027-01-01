@@ -275,13 +275,22 @@ class TvHandoffServer(context: Context) {
     }
 
     /** NSD advertisement is only active while the Activity is in the foreground. */
-    fun setForeground(value: Boolean) {
+    /**
+     * Controls mDNS discovery while the Activity is visible.
+     *
+     * A handoff already accepted by the Activity must still be allowed to send its
+     * final TCP acknowledgement if Android briefly stops the Activity during video
+     * startup. Callers may explicitly cancel pending transfers when stopping playback.
+     */
+    fun setForeground(value: Boolean, cancelPendingReplies: Boolean = !value) {
         val leftForeground = synchronized(pendingReplyLock) {
             val wasForeground = foreground
             foreground = value
             wasForeground && !value
         }
-        if (leftForeground) cancelPendingReplies("电视已退到后台，接力已中止")
+        if (leftForeground && cancelPendingReplies) {
+            cancelPendingReplies("电视已退到后台，接力已中止")
+        }
         updateAvailability()
     }
 
