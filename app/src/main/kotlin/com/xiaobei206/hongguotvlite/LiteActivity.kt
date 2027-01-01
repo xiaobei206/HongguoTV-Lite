@@ -295,7 +295,7 @@ class LiteActivity : Activity() {
         return false
     }
 
-    private fun showPlaybackMenu() {
+    private fun showPlaybackMenu(focusKey: String? = null) {
         val model = app.model ?: return
         val playback = model.player
         if (!playback.isPresented) {
@@ -325,19 +325,25 @@ class LiteActivity : Activity() {
         panel.addView(spacer(8))
 
         val transportRow = horizontalRow()
-        transportRow.addView(button(if (playback.video.wantsToPlay) "暂停" else "继续播放") {
+        transportRow.addView(playbackButton("pause", if (playback.video.wantsToPlay) "暂停" else "继续播放") {
             playback.togglePause()
-            showPlaybackMenu()
+            showPlaybackMenu("pause")
         }, weightedParams())
         transportRow.addView(button("快退 10 秒") { playback.skip(-10.0) }, weightedParams())
         transportRow.addView(button("快进 10 秒") { playback.skip(10.0) }, weightedParams())
         panel.addView(transportRow)
 
         val episodeRow = horizontalRow()
-        episodeRow.addView(button("上一集") { playback.step(-1); showPlaybackMenu() }.apply {
+        episodeRow.addView(playbackButton("previous", "上一集") {
+            playback.step(-1)
+            showPlaybackMenu("previous")
+        }.apply {
             isEnabled = playback.hasPrevious
         }, weightedParams())
-        episodeRow.addView(button("下一集") { playback.step(1); showPlaybackMenu() }.apply {
+        episodeRow.addView(playbackButton("next", "下一集") {
+            playback.step(1)
+            showPlaybackMenu("next")
+        }.apply {
             isEnabled = playback.hasNext
         }, weightedParams())
         panel.addView(spacer(4))
@@ -350,9 +356,9 @@ class LiteActivity : Activity() {
             val row = horizontalRow()
             rates.forEach { rate ->
                 val selected = playback.speed == rate
-                row.addView(button((if (selected) "✓ " else "") + formatSpeed(rate)) {
+                row.addView(playbackButton("speed:${rate}", (if (selected) "✓ " else "") + formatSpeed(rate)) {
                     playback.chooseSpeed(rate)
-                    showPlaybackMenu()
+                    showPlaybackMenu("speed:${rate}")
                 }, weightedParams())
             }
             panel.addView(row)
@@ -368,12 +374,12 @@ class LiteActivity : Activity() {
             qualities.chunked(3).forEach { options ->
                 val row = horizontalRow()
                 options.forEach { quality ->
-                    val selected = playback.quality == quality ||
-                        (playback.quality == 0 && playback.preferredQuality == quality)
-                    row.addView(button((if (selected) "✓ " else "") + "${quality}P") {
+                    val selected = playback.preferredQuality == quality ||
+                        (playback.preferredQuality == null && playback.quality == quality)
+                    row.addView(playbackButton("quality:${quality}", (if (selected) "✓ " else "") + "${quality}P") {
                         playback.chooseQuality(quality)
                         statusOverride = "正在切换到 ${quality}P"
-                        showPlaybackMenu()
+                        showPlaybackMenu("quality:${quality}")
                     }, weightedParams())
                 }
                 panel.addView(row)
@@ -385,7 +391,26 @@ class LiteActivity : Activity() {
         exitRow.addView(button("隐藏菜单") { panel.visibility = View.GONE }, weightedParams())
         exitRow.addView(button("停止播放") { stopCurrentPlayback() }, weightedParams())
         panel.addView(exitRow)
-        focusFirstControl()
+        if (focusKey == null) {
+            focusFirstControl()
+        } else {
+            findTaggedView(panel, "playback:$focusKey")?.requestFocus() ?: focusFirstControl()
+        }
+    }
+
+    private fun playbackButton(key: String, label: String, click: () -> Unit): Button =
+        button(label, click).apply { tag = "playback:$key" }
+
+    private fun findTaggedView(view: View, tagValue: String): View? {
+        if (view.tag == tagValue && view.isFocusable && view.isEnabled && view.visibility == View.VISIBLE) {
+            return view
+        }
+        if (view is ViewGroup) {
+            for (index in 0 until view.childCount) {
+                findTaggedView(view.getChildAt(index), tagValue)?.let { return it }
+            }
+        }
+        return null
     }
 
     private fun formatSpeed(speed: Float): String =
