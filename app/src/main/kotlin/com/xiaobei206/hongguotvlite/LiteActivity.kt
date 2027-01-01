@@ -423,9 +423,13 @@ class LiteActivity : Activity() {
         exitRow.addView(button("停止播放") { stopCurrentPlayback() }, weightedParams())
         menuContent.addView(spacer(4))
         menuContent.addView(
+            text("播放中始终防系统休眠；此开关决定暂停后是否继续保持常亮。", 12f, Color.LTGRAY),
+            fullWidthParams(),
+        )
+        menuContent.addView(
             playbackButton(
                 "screensaver",
-                "防电视屏保/休眠：${if (preventScreenSaverOnPause) "开启" else "关闭"}",
+                "暂停时防屏保：${if (preventScreenSaverOnPause) "开启" else "关闭"}",
             ) {
                 preventScreenSaverOnPause = !preventScreenSaverOnPause
                 getSharedPreferences("lite_display_settings", MODE_PRIVATE).edit()
