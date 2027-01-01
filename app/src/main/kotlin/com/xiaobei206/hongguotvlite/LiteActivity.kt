@@ -268,7 +268,7 @@ class LiteActivity : Activity() {
                         state == PlayerState.Playing -> TvHandoffReply(
                             transferId = request.transferId,
                             accepted = true,
-                            message = "$selfName 已开始播放$titlePart第 ${request.episode} 集$posPart",
+                            message = "$selfName 已开始播放${titlePart}第 ${request.episode} 集$posPart",
                             deviceId = currentServer?.deviceId.orEmpty(),
                             state = "playing",
                             displayName = selfName,
@@ -320,7 +320,7 @@ class LiteActivity : Activity() {
                     val senderPrefix = request.senderName.takeIf { it.isNotBlank() }?.let { "「$it」" }.orEmpty()
                     Toast.makeText(
                         applicationContext,
-                        if (result.accepted) "已接收${senderPrefix}接力：$titlePart第 ${request.episode} 集$posPart"
+                        if (result.accepted) "已接收${senderPrefix}接力：${titlePart}第 ${request.episode} 集$posPart"
                         else "接力失败：${result.message}",
                         Toast.LENGTH_LONG,
                     ).show()
