@@ -55,7 +55,7 @@ class LiteActivity : Activity() {
     private val updateCheckRunning = AtomicBoolean(false)
     private val handler = Handler(Looper.getMainLooper())
 
-    private enum class PanelMode { HOME, HISTORY, DEBUG }
+    private enum class PanelMode { HOME, PLAYBACK, HISTORY, DEBUG }
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -185,15 +185,19 @@ class LiteActivity : Activity() {
             KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_BUTTON_B -> {
                 if (event.repeatCount > 0) return true
                 when {
+                    active && panelMode == PanelMode.PLAYBACK && panel.visibility == View.VISIBLE -> {
+                        panel.visibility = View.GONE
+                    }
+                    active -> {
+                        // Back opens the complete playback menu; it never stops the movie
+                        // just because an overlay happened to be visible.
+                        showPlaybackMenu()
+                        focusFirstControl()
+                    }
                     panelMode != PanelMode.HOME -> {
                         showHomePanel()
                         focusFirstControl()
                     }
-                    active && panel.visibility != View.VISIBLE -> {
-                        showHomePanel()
-                        focusFirstControl()
-                    }
-                    active -> stopCurrentPlayback()
                     panel.visibility != View.VISIBLE -> {
                         showHomePanel()
                         focusFirstControl()
@@ -250,10 +254,8 @@ class LiteActivity : Activity() {
 
             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
                 if (panel.visibility != View.VISIBLE) {
-                    if (active) playback?.togglePause() else {
-                        showHomePanel()
-                        focusFirstControl()
-                    }
+                    if (active) showPlaybackMenu() else showHomePanel()
+                    focusFirstControl()
                     return true
                 }
             }
@@ -284,7 +286,7 @@ class LiteActivity : Activity() {
 
             KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
                 if (panel.visibility != View.VISIBLE) {
-                    showHomePanel()
+                    if (active) showPlaybackMenu() else showHomePanel()
                     focusFirstControl()
                     return true
                 }
@@ -292,6 +294,102 @@ class LiteActivity : Activity() {
         }
         return false
     }
+
+    private fun showPlaybackMenu() {
+        val model = app.model ?: return
+        val playback = model.player
+        if (!playback.isPresented) {
+            showHomePanel()
+            focusFirstControl()
+            return
+        }
+
+        panelMode = PanelMode.PLAYBACK
+        panel.visibility = View.VISIBLE
+        panel.removeAllViews()
+        panel.addView(text("播放菜单", 26f, Color.WHITE, true))
+        val seriesTitle = playback.page?.series?.title?.takeIf { it.isNotBlank() }
+            ?: model.history.list.firstOrNull { it.seriesID == playback.seriesID }?.title.orEmpty()
+        panel.addView(
+            text(
+                buildString {
+                    if (seriesTitle.isNotBlank()) append(seriesTitle).append(" · ")
+                    append("第 ").append(playback.number).append(" 集")
+                    append(" · ").append(if (playback.video.wantsToPlay) "播放中" else "已暂停")
+                },
+                15f,
+                Color.rgb(210, 218, 228),
+            ),
+            fullWidthParams(),
+        )
+        panel.addView(spacer(8))
+
+        val transportRow = horizontalRow()
+        transportRow.addView(button(if (playback.video.wantsToPlay) "暂停" else "继续播放") {
+            playback.togglePause()
+            showPlaybackMenu()
+        }, weightedParams())
+        transportRow.addView(button("快退 10 秒") { playback.skip(-10.0) }, weightedParams())
+        transportRow.addView(button("快进 10 秒") { playback.skip(10.0) }, weightedParams())
+        panel.addView(transportRow)
+
+        val episodeRow = horizontalRow()
+        episodeRow.addView(button("上一集") { playback.step(-1); showPlaybackMenu() }.apply {
+            isEnabled = playback.hasPrevious
+        }, weightedParams())
+        episodeRow.addView(button("下一集") { playback.step(1); showPlaybackMenu() }.apply {
+            isEnabled = playback.hasNext
+        }, weightedParams())
+        panel.addView(spacer(4))
+        panel.addView(episodeRow)
+
+        panel.addView(spacer(6))
+        panel.addView(text("播放倍速 · 当前 ${formatSpeed(playback.speed)}", 16f, Color.WHITE, true))
+        val speedOptions = listOf(1f, 1.25f, 1.5f, 2f, 2.5f, 3f)
+        speedOptions.chunked(3).forEach { rates ->
+            val row = horizontalRow()
+            rates.forEach { rate ->
+                val selected = playback.speed == rate
+                row.addView(button((if (selected) "✓ " else "") + formatSpeed(rate)) {
+                    playback.chooseSpeed(rate)
+                    showPlaybackMenu()
+                }, weightedParams())
+            }
+            panel.addView(row)
+        }
+
+        val currentQuality = playback.quality.takeIf { it > 0 }?.let { "${it}P" } ?: "解析中"
+        panel.addView(spacer(6))
+        panel.addView(text("清晰度 · 当前 $currentQuality", 16f, Color.WHITE, true))
+        val qualities = playback.qualities.filter { it > 0 }.distinct().sortedDescending()
+        if (qualities.isEmpty()) {
+            panel.addView(text("可选清晰度正在加载；稍后重新打开菜单即可选择。", 13f, Color.LTGRAY))
+        } else {
+            qualities.chunked(3).forEach { options ->
+                val row = horizontalRow()
+                options.forEach { quality ->
+                    val selected = playback.quality == quality ||
+                        (playback.quality == 0 && playback.preferredQuality == quality)
+                    row.addView(button((if (selected) "✓ " else "") + "${quality}P") {
+                        playback.chooseQuality(quality)
+                        statusOverride = "正在切换到 ${quality}P"
+                        showPlaybackMenu()
+                    }, weightedParams())
+                }
+                panel.addView(row)
+            }
+        }
+
+        panel.addView(spacer(6))
+        val exitRow = horizontalRow()
+        exitRow.addView(button("隐藏菜单") { panel.visibility = View.GONE }, weightedParams())
+        exitRow.addView(button("停止播放") { stopCurrentPlayback() }, weightedParams())
+        panel.addView(exitRow)
+        focusFirstControl()
+    }
+
+    private fun formatSpeed(speed: Float): String =
+        speed.toString().removeSuffix(".0") + "×"
 
     private fun stopCurrentPlayback() {
         handoffGeneration++
@@ -648,8 +746,8 @@ class LiteActivity : Activity() {
             ))
         }
         panel.addView(spacer(6))
-        panel.addView(button("返回待机") {
-            showHomePanel()
+        panel.addView(button(if (app.model?.player?.isPresented == true) "返回播放菜单" else "返回待机") {
+            if (app.model?.player?.isPresented == true) showPlaybackMenu() else showHomePanel()
             focusFirstControl()
         }, fullWidthParams())
         focusFirstControl()
@@ -694,18 +792,16 @@ class LiteActivity : Activity() {
         panel.addView(text("日志分类默认关闭；开启后才会写入诊断日志。", 14f, Color.LTGRAY))
         panel.addView(spacer(6))
         DebugCategory.values().forEach { category ->
-            panel.addView(CheckBox(this).apply {
-                text = category.title
-                textSize = 16f
-                setTextColor(Color.WHITE)
-                isFocusable = true
-                isChecked = DebugCenter.isEnabled(category)
-                styleCheckboxFocus(this)
-                setOnCheckedChangeListener { _, checked ->
-                    DebugCenter.setEnabled(category, checked)
-                    refreshDebugLog()
-                }
-            })
+            lateinit var toggle: Button
+            fun label(checked: Boolean) = (if (checked) "☑  " else "☐  ") + category.title
+            toggle = button(label(DebugCenter.isEnabled(category))) {
+                val checked = !DebugCenter.isEnabled(category)
+                DebugCenter.setEnabled(category, checked)
+                toggle.text = label(checked)
+                refreshDebugLog()
+            }
+            toggle.gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            panel.addView(toggle, fullWidthParams())
         }
         panel.addView(spacer(4))
         val row = horizontalRow()
@@ -733,8 +829,11 @@ class LiteActivity : Activity() {
             addView(logView)
         }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(240)))
         panel.addView(spacer(4))
-        panel.addView(button("返回接力待机") { showHomePanel() }, fullWidthParams())
+        panel.addView(button("返回播放菜单") {
+            if (app.model?.player?.isPresented == true) showPlaybackMenu() else showHomePanel()
+        }, fullWidthParams())
         refreshDebugLog()
+        focusFirstControl()
     }
 
     private fun debugSnapshot(): String = buildString {
@@ -880,11 +979,11 @@ class LiteActivity : Activity() {
         } else {
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             playerView.keepScreenOn = false
-            if (panelMode == PanelMode.HOME) {
-                if (panel.visibility != View.VISIBLE && playerState is PlayerState.Failed) {
+            if (panelMode == PanelMode.HOME || panelMode == PanelMode.PLAYBACK) {
+                if (panel.visibility != View.VISIBLE && playerState is PlayerState.Failed && panelMode == PanelMode.HOME) {
                     statusOverride = "播放失败：${playerState.message}"
                     showHomePanel()
-                } else if (panel.visibility != View.VISIBLE && lastWasPlaying) {
+                } else if (panel.visibility != View.VISIBLE && lastWasPlaying && panelMode == PanelMode.HOME) {
                     statusOverride = ""
                     showHomePanel()
                 }
