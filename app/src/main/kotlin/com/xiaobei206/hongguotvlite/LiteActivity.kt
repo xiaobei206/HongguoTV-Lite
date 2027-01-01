@@ -6,6 +6,7 @@ import android.app.ProgressDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.Color
 import android.graphics.Typeface
@@ -17,6 +18,7 @@ import android.os.SystemClock
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.CheckBox
@@ -28,6 +30,7 @@ import android.widget.Toast
 import androidx.media3.ui.PlayerView
 import androidx.compose.runtime.snapshotFlow
 import com.xiaobei206.hongguotvlite.model.PlayerState
+import com.xiaobei206.hongguotvlite.playback.PlaybackService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -50,7 +53,7 @@ class LiteActivity : Activity() {
     private val updateCheckRunning = AtomicBoolean(false)
     private val handler = Handler(Looper.getMainLooper())
 
-    private enum class PanelMode { HOME, DEBUG }
+    private enum class PanelMode { HOME, HISTORY, DEBUG }
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -98,6 +101,7 @@ class LiteActivity : Activity() {
         root.addView(panel, FrameLayout.LayoutParams(dp(560), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         setContentView(root)
         showHomePanel()
+        focusFirstControl()
         renderPlaybackState()
     }
 
@@ -107,23 +111,43 @@ class LiteActivity : Activity() {
             server.updateListener(if (server.enabled) ::handleHandoffRequest else null)
             server.setForeground(true)
         }
+        app.model?.let { model ->
+            runCatching { model.player.returnToApp() }
+            if (model.player.isPresented && model.player.playing) ensurePlaybackServiceStarted()
+        }
         handler.removeCallbacks(ticker)
         handler.post(ticker)
         maybeCheckUpdatesAutomatically()
     }
 
     override fun onStop() {
-        handoffGeneration++
         handler.removeCallbacks(ticker)
-        app.handoffServer?.let { server ->
-            server.updateListener(null)
-            server.setForeground(false)
+        val model = app.model
+        val keepPlaybackAlive = model?.player?.let { player ->
+            player.isPresented && player.playing &&
+                (player.state == PlayerState.Playing ||
+                    player.state == PlayerState.Buffering ||
+                    player.state == PlayerState.Resolving)
+        } == true
+
+        if (keepPlaybackAlive) {
+            // Let MediaSessionService own playback while Android temporarily backgrounds the Activity.
+            ensurePlaybackServiceStarted()
+        } else {
+            handoffGeneration++
+            model?.let { runCatching { it.player.leaveApp() } }
         }
-        app.model?.let { model ->
-            runCatching { model.player.leaveApp() }
-            runCatching { model.history.persistNow() }
-            runCatching { model.saveSession(model.session()) }
-            runCatching { model.flush(timeoutMs = 250L) }
+
+        app.handoffServer?.let { server ->
+            // The active TCP handoff already has a callback; don't turn it into a false failure
+            // just because the Activity was stopped while the receiver was starting playback.
+            server.updateListener(null)
+            server.setForeground(false, cancelPendingReplies = !keepPlaybackAlive)
+        }
+        model?.let {
+            runCatching { it.history.persistNow() }
+            runCatching { it.saveSession(it.session()) }
+            runCatching { it.flush(timeoutMs = 250L) }
         }
         super.onStop()
     }
@@ -133,50 +157,182 @@ class LiteActivity : Activity() {
         super.onDestroy()
     }
 
+    /**
+     * Handle remote keys before the focused SurfaceView can consume them. Some TV firmware
+     * delivers the remote to the video surface instead of the Activity's key listener.
+     */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN && handleRemoteKey(event)) return true
+        return super.dispatchKeyEvent(event)
+    }
+
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (event != null && handleRemoteKey(event)) return true
+        return super.onKeyDown(keyCode, event)
+    }
+
+    private fun handleRemoteKey(event: KeyEvent): Boolean {
+        if (event.action != KeyEvent.ACTION_DOWN) return false
         val model = app.model
-        when (keyCode) {
-            KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> {
-                if (panelMode == PanelMode.DEBUG) {
-                    showHomePanel()
-                } else if (panel.visibility == View.VISIBLE && model?.player?.isPresented == true) {
-                    panel.visibility = View.GONE
-                } else if (panel.visibility != View.VISIBLE) {
-                    showHomePanel()
-                } else {
-                    statusOverride = ""
-                    showHomePanel()
+        val playback = model?.player
+        val active = playback?.isPresented == true
+
+        when (event.keyCode) {
+            KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_BUTTON_B -> {
+                if (event.repeatCount > 0) return true
+                when {
+                    panelMode == PanelMode.DEBUG || panelMode == PanelMode.HISTORY -> {
+                        showHomePanel()
+                        focusFirstControl()
+                    }
+                    active -> stopCurrentPlayback()
+                    panel.visibility != View.VISIBLE -> {
+                        showHomePanel()
+                        focusFirstControl()
+                    }
+                    else -> finish()
                 }
                 return true
             }
+
             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_SPACE -> {
-                if (model?.player?.isPresented == true) {
-                    model.player.togglePause()
-                    return true
-                }
+                if (event.repeatCount > 0) return true
+                if (active) playback?.togglePause() else resumeLatestHistory()
+                return true
             }
+
+            KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                if (active) playback?.video?.play() else resumeLatestHistory()
+                return true
+            }
+
+            KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                if (active) playback?.video?.pause()
+                return true
+            }
+
+            KeyEvent.KEYCODE_MEDIA_STOP -> {
+                if (active) stopCurrentPlayback()
+                return true
+            }
+
             KeyEvent.KEYCODE_MEDIA_REWIND -> {
-                if (model?.player?.isPresented == true) {
-                    model.player.skip(-10.0)
-                    return true
-                }
+                if (active) playback?.skip(-10.0)
+                return true
             }
+
             KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-                if (model?.player?.isPresented == true) {
-                    model.player.skip(10.0)
+                if (active) playback?.skip(10.0)
+                return true
+            }
+
+            KeyEvent.KEYCODE_MEDIA_NEXT, KeyEvent.KEYCODE_CHANNEL_UP -> {
+                if (active) playback?.step(1)
+                return true
+            }
+
+            KeyEvent.KEYCODE_MEDIA_PREVIOUS, KeyEvent.KEYCODE_CHANNEL_DOWN -> {
+                if (active) playback?.step(-1)
+                return true
+            }
+
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                if (panel.visibility != View.VISIBLE) {
+                    if (active) playback?.togglePause() else {
+                        showHomePanel()
+                        focusFirstControl()
+                    }
                     return true
                 }
             }
-            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
-            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
-            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
+
+            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                if (panel.visibility != View.VISIBLE && active) {
+                    playback?.skip(-10.0)
+                    return true
+                }
                 if (panel.visibility != View.VISIBLE) {
                     showHomePanel()
+                    focusFirstControl()
+                    return true
+                }
+            }
+
+            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                if (panel.visibility != View.VISIBLE && active) {
+                    playback?.skip(10.0)
+                    return true
+                }
+                if (panel.visibility != View.VISIBLE) {
+                    showHomePanel()
+                    focusFirstControl()
+                    return true
+                }
+            }
+
+            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
+                if (panel.visibility != View.VISIBLE) {
+                    showHomePanel()
+                    focusFirstControl()
                     return true
                 }
             }
         }
-        return super.onKeyDown(keyCode, event)
+        return false
+    }
+
+    private fun stopCurrentPlayback() {
+        handoffGeneration++
+        runCatching { app.model?.player?.leave() }
+        statusOverride = ""
+        showHomePanel()
+        focusFirstControl()
+    }
+
+    private fun resumeLatestHistory() {
+        val model = app.model ?: return
+        val recent = model.history.list.firstOrNull() ?: run {
+            showHomePanel()
+            focusFirstControl()
+            return
+        }
+        val start = if (recent.finished || !recent.position.isFinite()) 0.0
+            else (recent.position - 3.0).coerceAtLeast(0.0)
+        handoffGeneration++
+        ensurePlaybackServiceStarted()
+        model.player.play(recent.seriesID, recent.episode, start)
+        statusOverride = ""
+        showHomePanel()
+        panel.visibility = View.GONE
+    }
+
+    private fun ensurePlaybackServiceStarted() {
+        try {
+            // The Activity is foreground when this is first called, so normal startService is safe
+            // on Android 8+; MediaSessionService promotes itself while media is actively playing.
+            startService(Intent(this, PlaybackService::class.java))
+            DebugCenter.record(DebugCategory.PLAYBACK, "media_session_service_start_requested")
+        } catch (error: Exception) {
+            DebugCenter.record(
+                DebugCategory.PLAYBACK,
+                "media_session_service_start_failed type=${error.javaClass.simpleName}",
+            )
+        }
+    }
+
+    private fun focusFirstControl() {
+        if (!::panel.isInitialized) return
+        panel.post { findFirstFocusable(panel)?.requestFocus() }
+    }
+
+    private fun findFirstFocusable(view: View): View? {
+        if (view.isFocusable && view.isEnabled && view.visibility == View.VISIBLE) return view
+        if (view is ViewGroup) {
+            for (index in 0 until view.childCount) {
+                findFirstFocusable(view.getChildAt(index))?.let { return it }
+            }
+        }
+        return null
     }
 
     private fun handleHandoffRequest(request: TvHandoffRequest, reply: (TvHandoffReply) -> Unit) {
@@ -217,6 +373,7 @@ class LiteActivity : Activity() {
             )
             model.cancelBackgroundFeeds()
             app.covers.cancelPendingLoads()
+            ensurePlaybackServiceStarted()
             model.player.play(request.seriesId, request.episode, request.positionMs.coerceAtLeast(0L) / 1000.0)
 
             // Application-scoped playback work survives Activity teardown, so every peer receives a terminal reply.
@@ -389,6 +546,7 @@ class LiteActivity : Activity() {
         panel.addView(spacer(12))
 
         val row1 = horizontalRow()
+        row1.addView(button("播放历史") { showHistoryPanel() }, weightedParams())
         row1.addView(button("调试中心") { showDebugPanel() }, weightedParams())
         row1.addView(button("检查更新") { checkForUpdates(manual = true) }, weightedParams())
         panel.addView(row1)
@@ -418,6 +576,69 @@ class LiteActivity : Activity() {
         refreshHomeDetails()
     }
 
+    private fun showHistoryPanel() {
+        val model = app.model
+        panelMode = PanelMode.HISTORY
+        panel.removeAllViews()
+        panel.addView(text("播放历史 · 继续观看", 26f, Color.WHITE, true))
+        panel.addView(text("选择剧集即可从上次进度继续播放。", 14f, Color.LTGRAY))
+        panel.addView(spacer(8))
+
+        val history = model?.history?.list.orEmpty()
+        if (history.isEmpty()) {
+            panel.addView(
+                text("暂无播放历史。手机接力成功后会自动记录。", 17f, Color.rgb(210, 218, 228)),
+                fullWidthParams(),
+            )
+        } else {
+            val rows = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+            }
+            history.take(30).forEach { watch ->
+                val title = watch.title.ifBlank { "剧集 ${watch.seriesID}" }.take(48)
+                val progressText = if (watch.finished) {
+                    "已看完 · 点击从头播放"
+                } else {
+                    "已看到 ${formatHistoryPosition(watch.position)}"
+                }
+                val row = button("$title\n第 ${watch.episode} 集 · $progressText") {
+                    val latest = app.model ?: return@button
+                    val start = if (watch.finished || !watch.position.isFinite()) 0.0
+                        else (watch.position - 3.0).coerceAtLeast(0.0)
+                    handoffGeneration++
+                    ensurePlaybackServiceStarted()
+                    latest.player.play(watch.seriesID, watch.episode, start)
+                    statusOverride = ""
+                    showHomePanel()
+                    panel.visibility = View.GONE
+                }.apply {
+                    gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                    setPadding(dp(12), dp(5), dp(12), dp(5))
+                }
+                rows.addView(row, fullWidthParams())
+            }
+            val scroll = ScrollView(this).apply {
+                isFillViewport = false
+                addView(rows)
+            }
+            panel.addView(scroll, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(340),
+            ))
+        }
+        panel.addView(spacer(6))
+        panel.addView(button("返回待机") {
+            showHomePanel()
+            focusFirstControl()
+        }, fullWidthParams())
+        focusFirstControl()
+    }
+
+    private fun formatHistoryPosition(seconds: Double): String {
+        val safeSeconds = if (seconds.isFinite()) seconds.coerceAtLeast(0.0).toLong() else 0L
+        return com.xiaobei206.hongguotvlite.cast.RelayDeviceNames.formatPositionMs(safeSeconds * 1000L)
+    }
+
     private fun refreshHomeDetails() {
         if (!::details.isInitialized) return
         val server = app.handoffServer
@@ -430,6 +651,15 @@ class LiteActivity : Activity() {
             if (localIps.isNotBlank()) append("局域网：").append(localIps).append("\n")
             append("协议：_hongguotv._tcp. · TCP\n")
             append("播放器：").append(model?.player?.state?.javaClass?.simpleName ?: "未初始化").append("\n")
+            val recent = model?.history?.list?.firstOrNull()
+            if (recent != null) {
+                append("最近播放：").append(recent.title.ifBlank { recent.seriesID }.take(24))
+                    .append(" · 第 ").append(recent.episode).append(" 集")
+                if (!recent.finished && recent.position.isFinite() && recent.position > 0.0) {
+                    append(" · ").append(formatHistoryPosition(recent.position))
+                }
+                append("\n")
+            }
             if (app.startupError.isNotBlank()) append("启动错误：").append(app.startupError).append("\n")
             if (statusOverride.isNotBlank()) append("\n").append(statusOverride)
         }
@@ -619,7 +849,11 @@ class LiteActivity : Activity() {
         if (playingOrLoading) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             playerView.keepScreenOn = true
-            if (panelMode != PanelMode.DEBUG && playerState == PlayerState.Playing) panel.visibility = View.GONE
+            // Only auto-hide on the transition into playback. If this ran on every tick,
+            // the panel disappeared again 500 ms after any remote key tried to open it.
+            if (panelMode != PanelMode.DEBUG && playerState == PlayerState.Playing && !lastWasPlaying) {
+                panel.visibility = View.GONE
+            }
             lastWasPlaying = playerState == PlayerState.Playing
         } else {
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
