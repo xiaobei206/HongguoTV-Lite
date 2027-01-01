@@ -606,27 +606,30 @@ class LiteActivity : Activity() {
                 }
                 val currentServer = app.handoffServer
                 try {
-                    val observed = withTimeoutOrNull(34_000L) {
+                    val observed = withTimeoutOrNull<Triple<PlayerState, Boolean, Boolean>>(34_000L) {
                         // Use ExoPlayer's live state as a fallback for older TV firmware where
-                        // the rendered player can start before the model's snapshot state settles.
-                        // We still require the same transfer to own the player and fail fast on
-                        // cancellation/error; this does not acknowledge a merely received request.
-                        while (true) {
+                        // the rendered player can start before the model's state settles.
+                        // A successful acknowledgement still requires this transfer to own the
+                        // active player; receiving the request alone never counts as success.
+                        var terminal: Triple<PlayerState, Boolean, Boolean>? = null
+                        while (terminal == null) {
                             val currentPlayer = model.player
                             val playerState = currentPlayer.state
                             val sameTask = handoffGeneration == handoffToken &&
                                 currentPlayer.seriesID == request.seriesId &&
                                 currentPlayer.number == request.episode
                             val presented = currentPlayer.isPresented
-                            when {
+                            terminal = when {
                                 !sameTask || !presented || playerState == PlayerState.Idle ||
                                     playerState is PlayerState.Failed ->
-                                    return@withTimeoutOrNull Triple(playerState, presented, sameTask)
+                                    Triple(playerState, presented, sameTask)
                                 playerState == PlayerState.Playing || app.video.exo.isPlaying ->
-                                    return@withTimeoutOrNull Triple(PlayerState.Playing, presented, sameTask)
-                                else -> delay(100L)
+                                    Triple(PlayerState.Playing, presented, sameTask)
+                                else -> null
                             }
+                            if (terminal == null) delay(100L)
                         }
+                        terminal ?: Triple(PlayerState.Idle, false, false)
                     }
                     val state = observed?.first
                     val sameTarget = handoffGeneration == handoffToken &&
