@@ -282,13 +282,13 @@ class TvHandoffServer(context: Context) {
      * final TCP acknowledgement if Android briefly stops the Activity during video
      * startup. Callers may explicitly cancel pending transfers when stopping playback.
      */
-    fun setForeground(value: Boolean, cancelPendingReplies: Boolean = !value) {
+    fun setForeground(value: Boolean, cancelPending: Boolean = !value) {
         val leftForeground = synchronized(pendingReplyLock) {
             val wasForeground = foreground
             foreground = value
             wasForeground && !value
         }
-        if (leftForeground && cancelPendingReplies) {
+        if (leftForeground && cancelPending) {
             cancelPendingReplies("电视已退到后台，接力已中止")
         }
         updateAvailability()
