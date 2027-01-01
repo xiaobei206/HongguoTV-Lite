@@ -97,6 +97,13 @@ class TvHandoffProtocolTest {
         assertEquals("tv", parsedInfo.deviceType)
         assertEquals("红果 TV Lite", parsedInfo.appName)
         assertFalse(parsedInfo.legacyReply)
+        val infoJson = JSONObject(infoLine.trim())
+        val capabilities = infoJson.getJSONArray("capabilities")
+        val capabilityNames = (0 until capabilities.length()).map { capabilities.getString(it) }
+        assertTrue(capabilityNames.containsAll(listOf("device_info", "play", "play_ack")))
+        assertFalse(capabilityNames.contains("play_ack_v2"))
+        assertEquals("probe-42", infoJson.getString("transfer_id"))
+        assertEquals("tv-uuid-1", infoJson.getString("device_id"))
 
         val enrichedPlay = JSONObject()
             .put("protocol", 1)
@@ -132,8 +139,13 @@ class TvHandoffProtocolTest {
         val ackJson = JSONObject(ackLine.trim())
         assertEquals("play_ack", ackJson.getString("type"))
         assertEquals("playing", ackJson.getString("state"))
+        assertEquals("tx-99", ackJson.getString("transfer_id"))
+        assertEquals("tv-uuid-1", ackJson.getString("device_id"))
+        assertEquals("客厅电视", ackJson.getString("display_name"))
         assertEquals("测试短剧", ackJson.getString("seriesTitle"))
+        assertEquals("测试短剧", ackJson.getString("series_title"))
         assertEquals(83_000L, ackJson.getLong("positionMs"))
+        assertEquals(83_000L, ackJson.getLong("position_ms"))
     }
 
 @Test
