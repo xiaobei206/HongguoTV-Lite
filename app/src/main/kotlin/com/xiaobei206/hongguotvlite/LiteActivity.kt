@@ -26,8 +26,12 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.media3.ui.PlayerView
+import androidx.compose.runtime.snapshotFlow
 import com.xiaobei206.hongguotvlite.model.PlayerState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -40,6 +44,7 @@ class LiteActivity : Activity() {
     private lateinit var details: TextView
     private var panelMode = PanelMode.HOME
     private var statusOverride = ""
+    private var handoffGeneration = 0L
     private var lastWasPlaying = false
     private var debugLogView: TextView? = null
     private val updateCheckRunning = AtomicBoolean(false)
@@ -108,6 +113,7 @@ class LiteActivity : Activity() {
     }
 
     override fun onStop() {
+        handoffGeneration++
         handler.removeCallbacks(ticker)
         app.handoffServer?.let { server ->
             server.updateListener(null)
@@ -174,115 +180,196 @@ class LiteActivity : Activity() {
     }
 
     private fun handleHandoffRequest(request: TvHandoffRequest, reply: (TvHandoffReply) -> Unit) {
-        val receivedAt = SystemClock.elapsedRealtime()
+        val startedAt = SystemClock.elapsedRealtime()
         val transferFp = DebugCenter.shortFingerprint(request.transferId)
         runOnUiThread {
-            val model = app.model
             val server = app.handoffServer
-            if (model == null) {
+            if (isFinishing || isDestroyed) {
+                DebugCenter.record(DebugCategory.HANDOFF, "lite_inbound_rejected reason=activity_not_started transfer_fp=$transferFp")
                 reply(
                     TvHandoffReply(
-                        request.transferId, false,
-                        "电视播放器尚未初始化：${app.startupError}",
+                        request.transferId, false, "电视接力页面已关闭",
+                        server?.deviceId.orEmpty(), state = "cancelled",
+                        displayName = server?.displayName.orEmpty(),
+                    ),
+                )
+                return@runOnUiThread
+            }
+            val model = app.model
+            if (model == null) {
+                DebugCenter.record(DebugCategory.HANDOFF, "lite_inbound_rejected reason=model_uninitialized transfer_fp=$transferFp")
+                reply(
+                    TvHandoffReply(
+                        request.transferId, false, "电视播放器尚未初始化：${app.startupError}",
                         server?.deviceId.orEmpty(), state = "failed",
                         displayName = server?.displayName.orEmpty(),
                     ),
                 )
                 return@runOnUiThread
             }
+
+            val handoffToken = ++handoffGeneration
             statusOverride = "正在加载手机接力任务……"
             showHomePanel()
             DebugCenter.record(
                 DebugCategory.HANDOFF,
-                "lite_inbound_start transfer_fp=$transferFp series=${request.seriesId} ep=${request.episode} pos_ms=${request.positionMs}",
+                "lite_inbound_start handoff_seq=$handoffToken transfer_fp=$transferFp series=${request.seriesId} ep=${request.episode} pos_ms=${request.positionMs}",
             )
-            runCatching {
-                model.player.play(request.seriesId, request.episode, request.positionMs.coerceAtLeast(0L) / 1000.0)
-            }.onFailure { error ->
-                val failure = TvHandoffReply(
-                    request.transferId, false, error.message ?: "无法启动播放",
-                    server?.deviceId.orEmpty(), state = "failed",
-                    displayName = server?.displayName.orEmpty(),
-                )
-                DebugCenter.record(DebugCategory.HANDOFF, "lite_inbound_start_failed transfer_fp=$transferFp type=${error.javaClass.simpleName}")
-                reply(failure)
-                return@runOnUiThread
-            }
+            model.cancelBackgroundFeeds()
+            app.covers.cancelPendingLoads()
+            model.player.play(request.seriesId, request.episode, request.positionMs.coerceAtLeast(0L) / 1000.0)
 
+            // Application-scoped playback work survives Activity teardown, so every peer receives a terminal reply.
             model.scope.launch {
-                var waitedMs = 0L
-                var observed: PlayerState = model.player.state
-                while (waitedMs < 34_000L) {
-                    observed = model.player.state
-                    val sameTarget = model.player.seriesID == request.seriesId &&
+                var replied = false
+                fun sendOnce(value: TvHandoffReply) {
+                    if (replied) return
+                    replied = true
+                    runCatching { reply(value) }
+                }
+                val currentServer = app.handoffServer
+                try {
+                    val observed = withTimeoutOrNull(34_000L) {
+                        snapshotFlow {
+                            Triple(
+                                model.player.state,
+                                model.player.isPresented,
+                                handoffGeneration == handoffToken &&
+                                    model.player.seriesID == request.seriesId &&
+                                    model.player.number == request.episode,
+                            )
+                        }.first { (playerState, presented, sameTask) ->
+                            !sameTask || !presented || playerState == PlayerState.Idle ||
+                                playerState == PlayerState.Playing || playerState is PlayerState.Failed
+                        }
+                    }
+                    val state = observed?.first
+                    val sameTarget = handoffGeneration == handoffToken &&
+                        model.player.seriesID == request.seriesId &&
                         model.player.number == request.episode
-                    if (!sameTarget || !model.player.isPresented || observed == PlayerState.Idle ||
-                        observed == PlayerState.Playing || observed is PlayerState.Failed
-                    ) break
-                    delay(250L)
-                    waitedMs += 250L
-                }
+                    val current = sameTarget && model.player.isPresented
+                    val resolvedTitle = model.player.page?.series?.title?.takeIf { it.isNotBlank() }
+                        ?: request.seriesTitle.ifBlank { model.history.get(request.seriesId)?.title.orEmpty() }
+                    val selfName = currentServer?.displayName.orEmpty().ifBlank { "电视" }
+                    val titlePart = resolvedTitle.takeIf { it.isNotBlank() }?.let { "《$it》" }.orEmpty()
+                    val posPart = if (request.positionMs > 0L) {
+                        " (${com.xiaobei206.hongguotvlite.cast.RelayDeviceNames.formatPositionMs(request.positionMs)})"
+                    } else ""
 
-                val sameTarget = model.player.seriesID == request.seriesId && model.player.number == request.episode
-                val current = sameTarget && model.player.isPresented
-                val title = request.seriesTitle.ifBlank { request.seriesId }
-                val selfName = server?.displayName.orEmpty().ifBlank { "电视" }
-                val result = when {
-                    !sameTarget -> TvHandoffReply(
-                        request.transferId, false, "播放任务已被其他操作替代",
-                        server?.deviceId.orEmpty(), state = "cancelled", displayName = selfName,
-                    )
-                    !current || observed == PlayerState.Idle -> TvHandoffReply(
-                        request.transferId, false, "电视已取消当前播放任务",
-                        server?.deviceId.orEmpty(), state = "cancelled", displayName = selfName,
-                    )
-                    observed == PlayerState.Playing -> TvHandoffReply(
-                        transferId = request.transferId,
-                        accepted = true,
-                        message = "$selfName 已开始播放《$title》第 ${request.episode} 集",
-                        deviceId = server?.deviceId.orEmpty(),
-                        state = "playing",
-                        displayName = selfName,
-                        deviceType = "tv",
-                        seriesId = request.seriesId,
-                        seriesTitle = title,
-                        episode = request.episode,
-                        positionMs = request.positionMs.coerceAtLeast(0L),
-                    )
-                    observed is PlayerState.Failed -> {
-                        model.player.leave()
-                        TvHandoffReply(
-                            request.transferId, false, observed.message.ifBlank { "视频加载失败" },
-                            server?.deviceId.orEmpty(), state = "failed", displayName = selfName,
+                    val result = when {
+                        !sameTarget -> TvHandoffReply(
+                            request.transferId, false, "电视播放任务已被其他操作替代",
+                            currentServer?.deviceId.orEmpty(), state = "cancelled", displayName = selfName,
                         )
-                    }
-                    else -> {
-                        model.player.leave()
-                        TvHandoffReply(
-                            request.transferId, false, "电视等待视频加载超时",
-                            server?.deviceId.orEmpty(), state = "timeout", displayName = selfName,
+                        !current || state == PlayerState.Idle -> TvHandoffReply(
+                            request.transferId, false, "电视已取消当前播放任务",
+                            currentServer?.deviceId.orEmpty(), state = "cancelled", displayName = selfName,
                         )
+                        state == PlayerState.Playing -> TvHandoffReply(
+                            transferId = request.transferId,
+                            accepted = true,
+                            message = "$selfName 已开始播放$titlePart第 ${request.episode} 集$posPart",
+                            deviceId = currentServer?.deviceId.orEmpty(),
+                            state = "playing",
+                            displayName = selfName,
+                            deviceType = "tv",
+                            seriesId = request.seriesId,
+                            seriesTitle = resolvedTitle,
+                            episode = request.episode,
+                            positionMs = request.positionMs.coerceAtLeast(0L),
+                        )
+                        state is PlayerState.Failed -> {
+                            model.player.leave()
+                            TvHandoffReply(
+                                request.transferId, false, state.message,
+                                currentServer?.deviceId.orEmpty(), state = "failed", displayName = selfName,
+                            )
+                        }
+                        else -> {
+                            model.player.leave()
+                            TvHandoffReply(
+                                request.transferId, false, "电视加载视频超时",
+                                currentServer?.deviceId.orEmpty(), state = "timeout", displayName = selfName,
+                            )
+                        }
                     }
-                }
-                val elapsed = (SystemClock.elapsedRealtime() - receivedAt).coerceAtLeast(0L)
-                DebugCenter.record(
-                    DebugCategory.HANDOFF,
-                    "lite_inbound_done transfer_fp=$transferFp accepted=${result.accepted} state=${result.state} elapsed_ms=$elapsed player_state=${observed.javaClass.simpleName}",
-                )
-                runCatching { reply(result) }
-                runOnUiThread {
-                    statusOverride = if (result.accepted) "" else "接力失败：${result.message}"
-                    if (result.accepted) {
-                        panelMode = PanelMode.HOME
-                        panel.visibility = View.GONE
-                    } else {
-                        showHomePanel()
-                    }
+                    val elapsedMs = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0L)
+                    DebugCenter.record(
+                        DebugCategory.HANDOFF,
+                        "lite_inbound_done handoff_seq=$handoffToken transfer_fp=$transferFp accepted=${result.accepted} " +
+                            "elapsed_ms=$elapsedMs player_state=${state?.javaClass?.simpleName ?: "timeout"}",
+                    )
+                    com.xiaobei206.hongguotvlite.cast.TvHandoffResultRecord.save(
+                        context = applicationContext,
+                        deviceName = request.senderName.ifBlank { request.remoteHost.ifBlank { "手机" } },
+                        payload = com.xiaobei206.hongguotvlite.cast.TvHandoffPayload(
+                            seriesId = request.seriesId,
+                            episode = request.episode,
+                            positionMs = request.positionMs,
+                            seriesTitle = resolvedTitle,
+                        ),
+                        success = result.accepted,
+                        outcomeUnknown = false,
+                        message = result.message,
+                        deviceType = request.senderDeviceType.ifBlank { "phone" },
+                        host = request.remoteHost,
+                        direction = "inbound",
+                        seriesTitle = resolvedTitle,
+                    )
+                    sendOnce(result)
+                    val senderPrefix = request.senderName.takeIf { it.isNotBlank() }?.let { "「$it」" }.orEmpty()
                     Toast.makeText(
                         applicationContext,
-                        if (result.accepted) "已接收接力：第 ${request.episode} 集" else "接力失败：${result.message}",
+                        if (result.accepted) "已接收${senderPrefix}接力：$titlePart第 ${request.episode} 集$posPart"
+                        else "接力失败：${result.message}",
                         Toast.LENGTH_LONG,
                     ).show()
+                    runOnUiThread {
+                        statusOverride = if (result.accepted) "" else "接力失败：${result.message}"
+                        if (result.accepted) {
+                            panel.visibility = View.GONE
+                        } else {
+                            showHomePanel()
+                        }
+                    }
+                } catch (cancelled: CancellationException) {
+                    sendOnce(
+                        TvHandoffReply(
+                            request.transferId, false, "电视接力等待已取消",
+                            currentServer?.deviceId.orEmpty(), state = "cancelled",
+                            displayName = currentServer?.displayName.orEmpty(),
+                        ),
+                    )
+                    throw cancelled
+                } catch (error: Exception) {
+                    if (handoffGeneration == handoffToken &&
+                        model.player.seriesID == request.seriesId &&
+                        model.player.number == request.episode
+                    ) {
+                        model.player.leave()
+                    }
+                    DebugCenter.record(
+                        DebugCategory.HANDOFF,
+                        "lite_inbound_error transfer_fp=$transferFp type=${error.javaClass.simpleName}",
+                    )
+                    sendOnce(
+                        TvHandoffReply(
+                            request.transferId, false,
+                            error.message ?: "电视确认播放结果时发生错误",
+                            currentServer?.deviceId.orEmpty(), state = "failed",
+                            displayName = currentServer?.displayName.orEmpty(),
+                        ),
+                    )
+                } finally {
+                    if (!replied) {
+                        sendOnce(
+                            TvHandoffReply(
+                                request.transferId, false, "电视接力等待已结束",
+                                currentServer?.deviceId.orEmpty(), state = "cancelled",
+                                displayName = currentServer?.displayName.orEmpty(),
+                            ),
+                        )
+                    }
                 }
             }
         }
