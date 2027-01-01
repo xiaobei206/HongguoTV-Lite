@@ -1,5 +1,12 @@
 # Release notes
 
+## v0.1.11 — 2027-01-01
+
+- Redesign the Lite home screen as a full-screen two-column dashboard combining the pairing code, connection status, tools, and up to 30 watch-history cards.
+- Add a default-focused continue-watching card, clearer episode/progress labels, and progress bars for saved watch history.
+- Upgrade the bottom playback HUD with a full-width gradient scrim, larger controls, live playback status/time, and a continuously updated progress bar.
+- Rebuild Diagnostics as a full-screen two-column layout with category controls and a full-height terminal log; restore the compact playback diagnostic summary.
+
 ## v0.1.10 — 2027-01-01
 
 - Fix AUTO aspect-ratio handling for portrait short dramas by deriving the viewport from source metadata and the container format instead of trusting malformed decoder output.

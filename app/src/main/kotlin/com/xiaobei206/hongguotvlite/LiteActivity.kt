@@ -17,13 +17,13 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Button
-import android.widget.CheckBox
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
@@ -33,6 +33,8 @@ import android.widget.Toast
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.xiaobei206.hongguotvlite.model.PlayerState
+import com.xiaobei206.hongguotvlite.model.Watch
+import com.xiaobei206.hongguotvlite.playback.PlaybackDiagnostics
 import com.xiaobei206.hongguotvlite.playback.PlaybackService
 import com.xiaobei206.hongguotvlite.playback.VideoAspectMode
 import com.xiaobei206.hongguotvlite.playback.calculateVideoViewportSize
@@ -49,8 +51,16 @@ class LiteActivity : Activity() {
     private lateinit var playerView: PlayerView
     private lateinit var rootView: FrameLayout
     private lateinit var panel: LinearLayout
-    private lateinit var status: TextView
-    private lateinit var details: TextView
+    private var homeStatusDot: View? = null
+    private var homeStatusText: TextView? = null
+    private var homeIpText: TextView? = null
+    private var homeCodeText: TextView? = null
+    private var homeServiceText: TextView? = null
+    private var homeNoticeText: TextView? = null
+    private var hudStatusText: TextView? = null
+    private var hudTimeText: TextView? = null
+    private var hudProgressFill: View? = null
+    private var hudSwitchText: TextView? = null
     private var panelMode = PanelMode.HOME
     private var statusOverride = ""
     private var handoffGeneration = 0L
@@ -69,7 +79,7 @@ class LiteActivity : Activity() {
     private var lastBackHandledAtMs = 0L
     private val consumedDownKeys = HashSet<Int>()
 
-    private enum class PanelMode { HOME, PLAYBACK, HISTORY, DEBUG }
+    private enum class PanelMode { HOME, PLAYBACK, DEBUG }
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -118,15 +128,14 @@ class LiteActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             clipChildren = false
             clipToPadding = false
-            setPadding(dp(28), dp(24), dp(28), dp(24))
-            background = GradientDrawable().apply {
-                setColor(Color.argb(238, 16, 21, 30))
-                cornerRadius = dp(18).toFloat()
-                setStroke(dp(1), Color.rgb(72, 88, 106))
-            }
-            elevation = dp(12).toFloat()
         }
-        root.addView(panel, FrameLayout.LayoutParams(dp(560), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        root.addView(
+            panel,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
+        )
         setContentView(root)
         root.post { applyVideoAspectMode() }
         showHomePanel()
@@ -372,21 +381,52 @@ class LiteActivity : Activity() {
      */
     private fun setPanelPlacement(playback: Boolean) {
         val params = (panel.layoutParams as? FrameLayout.LayoutParams)
-            ?: FrameLayout.LayoutParams(dp(560), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+            ?: FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            )
         if (playback) {
             params.width = FrameLayout.LayoutParams.MATCH_PARENT
             params.height = FrameLayout.LayoutParams.WRAP_CONTENT
             params.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            params.setMargins(dp(28), 0, dp(28), dp(24))
-            panel.setPadding(dp(18), dp(12), dp(18), dp(12))
-        } else {
-            params.width = dp(560)
-            params.height = FrameLayout.LayoutParams.WRAP_CONTENT
-            params.gravity = Gravity.CENTER
             params.setMargins(0, 0, 0, 0)
-            panel.setPadding(dp(28), dp(24), dp(28), dp(24))
+            panel.setPadding(dp(36), dp(34), dp(36), dp(22))
+            panel.background = GradientDrawable(
+                GradientDrawable.Orientation.BOTTOM_TOP,
+                intArrayOf(
+                    Color.argb(244, 9, 13, 20),
+                    Color.argb(214, 9, 13, 20),
+                    Color.argb(0, 9, 13, 20),
+                ),
+            )
+            panel.elevation = dp(12).toFloat()
+        } else {
+            params.width = FrameLayout.LayoutParams.MATCH_PARENT
+            params.height = FrameLayout.LayoutParams.MATCH_PARENT
+            params.gravity = Gravity.FILL
+            params.setMargins(0, 0, 0, 0)
+            panel.setPadding(dp(36), dp(26), dp(36), dp(24))
+            panel.background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(Color.rgb(12, 18, 28), Color.rgb(7, 10, 16)),
+            )
+            panel.elevation = 0f
         }
         panel.layoutParams = params
+    }
+
+    private fun clearPanelViewRefs() {
+        homeStatusDot = null
+        homeStatusText = null
+        homeIpText = null
+        homeCodeText = null
+        homeServiceText = null
+        homeNoticeText = null
+        hudStatusText = null
+        hudTimeText = null
+        hudProgressFill = null
+        hudSwitchText = null
+        debugLogView = null
     }
 
     private fun showPlaybackMenu(focusKey: String? = null) {
@@ -402,6 +442,7 @@ class LiteActivity : Activity() {
         lastHudEpisodeKey = "${playback.seriesID.orEmpty()}#${playback.number}"
         setPanelPlacement(playback = true)
         panel.visibility = View.VISIBLE
+        clearPanelViewRefs()
         panel.removeAllViews()
 
         val menuContent = LinearLayout(this).apply {
@@ -416,35 +457,85 @@ class LiteActivity : Activity() {
         val header = horizontalRow().apply {
             gravity = Gravity.CENTER_VERTICAL
         }
-        val headerText = text(
-            buildString {
-                if (seriesTitle.isNotBlank()) append(seriesTitle).append("  ·  ")
-                append("第 ").append(playback.number).append(" 集")
-                append("  ·  ").append(
-                    when {
-                        playback.state == PlayerState.Playing || app.video.exo.isPlaying -> "播放中"
-                        playback.state == PlayerState.Buffering -> "缓冲中"
-                        else -> "已暂停"
-                    },
-                )
-            },
-            14f,
-            Color.rgb(210, 218, 228),
+        val titleView = text(
+            seriesTitle.ifBlank { "剧集 ${playback.seriesID.orEmpty()}" },
+            20f,
+            Color.WHITE,
+            bold = true,
         ).apply {
             maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
+            ellipsize = TextUtils.TruncateAt.END
         }
-        header.addView(headerText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        if (statusOverride.startsWith("正在切换到")) {
-            header.addView(
-                text(statusOverride, 13f, Color.rgb(205, 255, 105)).apply {
-                    maxLines = 1
-                },
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT),
-            )
+        header.addView(titleView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+        val epBadge = pillBadge(
+            "第 ${playback.number} 集",
+            textColor = Color.rgb(205, 255, 105),
+            fillColor = Color.argb(42, 168, 224, 99),
+            textSizeSp = 15f,
+        )
+        header.addView(
+            epBadge,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { marginStart = dp(10) },
+        )
+
+        val stateBadge = pillBadge(
+            currentPlaybackStatusLabel(playback.state),
+            textColor = Color.rgb(225, 232, 240),
+            fillColor = Color.argb(56, 255, 255, 255),
+            textSizeSp = 14f,
+        )
+        hudStatusText = stateBadge
+        header.addView(
+            stateBadge,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { marginStart = dp(8) },
+        )
+
+        val switchView = text(
+            if (statusOverride.startsWith("正在切换到")) statusOverride else "",
+            14f,
+            Color.rgb(205, 255, 105),
+            bold = true,
+        ).apply {
+            maxLines = 1
+            visibility = if (statusOverride.startsWith("正在切换到")) View.VISIBLE else View.GONE
         }
+        hudSwitchText = switchView
+        header.addView(
+            switchView,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { marginStart = dp(12) },
+        )
+
+        val timeView = text("", 16f, Color.rgb(206, 216, 228)).apply {
+            typeface = Typeface.MONOSPACE
+            maxLines = 1
+        }
+        hudTimeText = timeView
+        header.addView(
+            timeView,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { marginStart = dp(14) },
+        )
+
         menuContent.addView(header, fullWidthParams())
-        menuContent.addView(spacer(6))
+        menuContent.addView(spacer(10))
+
+        val (progressTrack, progressFill) = buildProgressBar(permille = 0, heightDp = 5)
+        hudProgressFill = progressFill
+        menuContent.addView(progressTrack)
+        menuContent.addView(spacer(14))
+        updateHudLiveInfo()
 
         val controlsScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
@@ -453,22 +544,23 @@ class LiteActivity : Activity() {
             descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
             clipChildren = false
             clipToPadding = false
+            setPadding(dp(4), dp(4), dp(4), dp(6))
         }
         val controlsRow = horizontalRow().apply {
             gravity = Gravity.CENTER_VERTICAL
         }
         fun addControl(control: Button) {
-            control.textSize = 14f
-            control.minWidth = dp(100)
-            control.minHeight = dp(46)
-            control.setPadding(dp(10), dp(5), dp(10), dp(5))
+            control.textSize = 16f
+            control.minWidth = dp(106)
+            control.minHeight = dp(50)
+            control.setPadding(dp(16), dp(8), dp(16), dp(8))
             controlsRow.addView(
                 control,
                 LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                 ).apply {
-                    marginEnd = dp(8)
+                    marginEnd = dp(10)
                 },
             )
         }
@@ -742,11 +834,16 @@ class LiteActivity : Activity() {
             focusFirstControl()
             return
         }
-        val start = if (recent.finished || !recent.position.isFinite()) 0.0
-            else (recent.position - 3.0).coerceAtLeast(0.0)
+        playWatch(recent)
+    }
+
+    private fun playWatch(watch: Watch) {
+        val latest = app.model ?: return
+        val start = if (watch.finished || !watch.position.isFinite()) 0.0
+            else (watch.position - 3.0).coerceAtLeast(0.0)
         handoffGeneration++
         ensurePlaybackServiceStarted()
-        model.player.play(recent.seriesID, recent.episode, start)
+        latest.player.play(watch.seriesID, watch.episode, start)
         statusOverride = ""
         showHomePanel()
         panel.visibility = View.GONE
@@ -768,7 +865,13 @@ class LiteActivity : Activity() {
 
     private fun focusFirstControl() {
         if (!::panel.isInitialized) return
-        panel.post { findFirstFocusable(panel)?.requestFocus() }
+        panel.post {
+            if (panelMode == PanelMode.HOME) {
+                val primary = findTaggedView(panel, "home:primary")
+                if (primary != null && primary.requestFocus()) return@post
+            }
+            findFirstFocusable(panel)?.requestFocus()
+        }
     }
 
     private fun findFirstFocusable(view: View): View? {
@@ -995,113 +1098,507 @@ class LiteActivity : Activity() {
         setPanelPlacement(playback = false)
         panelMode = PanelMode.HOME
         panel.visibility = View.VISIBLE
+        clearPanelViewRefs()
         panel.removeAllViews()
-        panel.addView(text("红果 TV Lite", 30f, Color.WHITE, true))
-        panel.addView(text("Android 5+ · 自有协议接收端", 15f, Color.LTGRAY))
-        panel.addView(spacer(14))
-        status = text("等待手机接力", 21f, Color.rgb(168, 224, 99), true)
-        details = text("", 15f, Color.rgb(210, 218, 228))
-        panel.addView(status)
-        panel.addView(spacer(8))
-        panel.addView(details)
-        panel.addView(spacer(12))
-
-        val row1 = horizontalRow()
-        row1.addView(button("播放历史") { showHistoryPanel() }, weightedParams())
-        row1.addView(button("调试中心") { showDebugPanel() }, weightedParams())
-        row1.addView(button("检查更新") { checkForUpdates(manual = true) }, weightedParams())
-        panel.addView(row1)
 
         val model = app.model
-        if (model?.player?.isPresented == true) {
-            panel.addView(spacer(8))
-            val row2 = horizontalRow()
-            row2.addView(button(if (model.player.state == PlayerState.Playing) "暂停" else "继续播放") {
-                model.player.togglePause()
-                statusOverride = ""
-            }, weightedParams())
-            row2.addView(button("快退 10 秒") { model.player.skip(-10.0) }, weightedParams())
-            row2.addView(button("快进 10 秒") { model.player.skip(10.0) }, weightedParams())
-            panel.addView(row2)
-            val row3 = horizontalRow()
-            row3.addView(button("上一集") { model.player.step(-1) }.apply {
-                isEnabled = model.player.hasPrevious
-            }, weightedParams())
-            row3.addView(button("下一集") { model.player.step(1) }.apply {
-                isEnabled = model.player.hasNext
-            }, weightedParams())
-            panel.addView(spacer(4))
-            panel.addView(row3)
-            panel.addView(spacer(4))
-            panel.addView(button("停止播放") {
-                stopCurrentPlayback()
-            }, fullWidthParams())
-            panel.addView(button("隐藏面板") { panel.visibility = View.GONE }, fullWidthParams())
-        } else {
-            panel.addView(spacer(8))
-            panel.addView(button("隐藏待机面板") { panel.visibility = View.GONE }, fullWidthParams())
+        val history = model?.history?.list.orEmpty()
+        val activePlayback = model?.player?.isPresented == true
+
+        // Top bar: brand title on the left, live handoff status pill + LAN IP on the right.
+        val topBar = horizontalRow().apply {
+            gravity = Gravity.CENTER_VERTICAL
         }
+        val brandBox = horizontalRow().apply { gravity = Gravity.CENTER_VERTICAL }
+        brandBox.addView(
+            View(this).apply {
+                background = roundedBackground(Color.rgb(168, 224, 99), Color.TRANSPARENT, 0, radiusDp = 4)
+            },
+            LinearLayout.LayoutParams(dp(8), dp(30)).apply { marginEnd = dp(12) },
+        )
+        brandBox.addView(text("红果 TV Lite", 30f, Color.WHITE, bold = true))
+        topBar.addView(brandBox, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+        val statusPill = horizontalRow().apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(7), dp(16), dp(7))
+            background = roundedBackground(Color.rgb(22, 31, 44), Color.rgb(58, 74, 94), 1, radiusDp = 20)
+        }
+        val dot = View(this).apply {
+            background = roundedBackground(Color.rgb(168, 224, 99), Color.TRANSPARENT, 0, radiusDp = 5)
+        }
+        homeStatusDot = dot
+        statusPill.addView(dot, LinearLayout.LayoutParams(dp(10), dp(10)).apply { marginEnd = dp(9) })
+        val statusLabel = text("等待手机接力", 16f, Color.rgb(224, 234, 244), bold = true).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, 0, 0, 0)
+        }
+        homeStatusText = statusLabel
+        statusPill.addView(statusLabel)
+        topBar.addView(statusPill)
+
+        val ipView = text("", 15f, Color.rgb(142, 158, 178)).apply {
+            typeface = Typeface.MONOSPACE
+            maxLines = 1
+            setPadding(0, 0, 0, 0)
+        }
+        homeIpText = ipView
+        topBar.addView(
+            ipView,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { marginStart = dp(16) },
+        )
+        panel.addView(topBar, fullWidthParams())
+        panel.addView(spacer(18))
+
+        // Main 2-column 16:9 dashboard body.
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            clipChildren = false
+            clipToPadding = false
+        }
+        panel.addView(body, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        // Left column (34%): Pairing code card + secondary actions + quiet footer.
+        val leftColumn = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+        }
+        body.addView(
+            leftColumn,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.34f).apply {
+                marginEnd = dp(26)
+            },
+        )
+
+        val pairingCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(20), dp(18), dp(20), dp(18))
+            background = roundedBackground(Color.rgb(20, 28, 41), Color.rgb(58, 74, 94), 1, radiusDp = 16)
+        }
+        pairingCard.addView(
+            text("手机接力设备码", 15f, Color.rgb(154, 170, 190)).apply {
+                gravity = Gravity.CENTER
+            },
+        )
+        val codeView = text("----", 38f, Color.rgb(168, 224, 99), bold = true).apply {
+            typeface = Typeface.MONOSPACE
+            gravity = Gravity.CENTER
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        homeCodeText = codeView
+        pairingCard.addView(codeView)
+        val serviceView = text("", 14f, Color.rgb(142, 158, 178)).apply {
+            gravity = Gravity.CENTER
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        homeServiceText = serviceView
+        pairingCard.addView(serviceView)
+        leftColumn.addView(pairingCard, fullWidthParams())
+
+        val noticeView = text("", 15f, Color.rgb(255, 214, 138)).apply {
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            background = roundedBackground(Color.argb(48, 245, 166, 35), Color.rgb(180, 126, 40), 1, radiusDp = 10)
+            visibility = View.GONE
+        }
+        homeNoticeText = noticeView
+        leftColumn.addView(
+            noticeView,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(12)
+            },
+        )
+
+        leftColumn.addView(spacer(16))
+
+        val sidebarActions = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            setPadding(dp(4), dp(2), dp(4), dp(4))
+        }
+        fun addSidebarButton(label: String, isPrimaryFallback: Boolean = false, click: () -> Unit) {
+            val btn = button(label, click).apply {
+                textSize = 18f
+                minHeight = dp(54)
+                setPadding(dp(18), dp(10), dp(18), dp(10))
+                if (isPrimaryFallback && history.isEmpty()) tag = "home:primary"
+            }
+            sidebarActions.addView(
+                btn,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(10)
+                },
+            )
+        }
+
+        if (activePlayback) {
+            addSidebarButton("返回当前播放", isPrimaryFallback = true) {
+                panel.visibility = View.GONE
+            }
+            addSidebarButton("停止当前播放") {
+                stopCurrentPlayback()
+            }
+        }
+        addSidebarButton("检查更新", isPrimaryFallback = !activePlayback) {
+            checkForUpdates(manual = true)
+        }
+        addSidebarButton("调试中心") {
+            showDebugPanel()
+        }
+        if (!activePlayback) {
+            addSidebarButton("隐藏待机面板") {
+                panel.visibility = View.GONE
+            }
+        }
+
+        val sidebarScroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            clipChildren = false
+            clipToPadding = false
+            addView(sidebarActions)
+        }
+        leftColumn.addView(sidebarScroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        leftColumn.addView(
+            text("v${BuildConfig.VERSION_NAME}  ·  _hongguotv._tcp.", 13f, Color.rgb(104, 118, 136)).apply {
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            },
+        )
+
+        // Right column (66%): Primary continue-watching stage + full scrollable text history.
+        val rightColumn = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+        }
+        body.addView(rightColumn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.66f))
+
+        val rightHeader = horizontalRow().apply { gravity = Gravity.CENTER_VERTICAL }
+        rightHeader.addView(
+            text(if (history.isNotEmpty()) "继续观看" else "手机接力投屏指南", 22f, Color.WHITE, bold = true),
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        if (history.isNotEmpty()) {
+            rightHeader.addView(
+                text("共 ${history.size.coerceAtMost(30)} 部 · 按确定键直接续播", 15f, Color.rgb(148, 164, 184)),
+            )
+        }
+        rightColumn.addView(rightHeader, fullWidthParams())
+        rightColumn.addView(spacer(10))
+
+        if (history.isEmpty()) {
+            rightColumn.addView(buildEmptyGuideCard(), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        } else {
+            val rows = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                clipChildren = false
+                clipToPadding = false
+                setPadding(dp(8), dp(6), dp(8), dp(16))
+            }
+            val items = history.take(30)
+            val heroCard = buildHistoryCard(items.first(), hero = true).apply {
+                tag = "home:primary"
+            }
+            rows.addView(
+                heroCard,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(16)
+                },
+            )
+            if (items.size > 1) {
+                rows.addView(
+                    text("最近看过", 17f, Color.rgb(154, 170, 190), bold = true).apply {
+                        setPadding(dp(4), dp(2), 0, dp(8))
+                    },
+                )
+                items.drop(1).forEach { watch ->
+                    rows.addView(
+                        buildHistoryCard(watch, hero = false),
+                        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                            bottomMargin = dp(10)
+                        },
+                    )
+                }
+            }
+            val historyScroll = ScrollView(this).apply {
+                isFillViewport = false
+                clipChildren = false
+                clipToPadding = false
+                addView(rows)
+            }
+            rightColumn.addView(historyScroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        }
+
         refreshHomeDetails()
         focusFirstControl()
     }
 
-    private fun showHistoryPanel() {
-        setPanelPlacement(playback = false)
-        val model = app.model
-        panelMode = PanelMode.HISTORY
-        panel.removeAllViews()
-        panel.addView(text("播放历史 · 继续观看", 26f, Color.WHITE, true))
-        panel.addView(text("选择剧集即可从上次进度继续播放。", 14f, Color.LTGRAY))
-        panel.addView(spacer(8))
-
-        val history = model?.history?.list.orEmpty()
-        if (history.isEmpty()) {
-            panel.addView(
-                text("暂无播放历史。手机接力成功后会自动记录。", 17f, Color.rgb(210, 218, 228)),
-                fullWidthParams(),
-            )
-        } else {
-            val rows = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-            }
-            history.take(30).forEach { watch ->
-                val title = watch.title.ifBlank { "剧集 ${watch.seriesID}" }.take(48)
-                val progressText = if (watch.finished) {
-                    "已看完 · 点击从头播放"
-                } else {
-                    "已看到 ${formatHistoryPosition(watch.position)}"
-                }
-                val row = button("$title\n第 ${watch.episode} 集 · $progressText") {
-                    val latest = app.model ?: return@button
-                    val start = if (watch.finished || !watch.position.isFinite()) 0.0
-                        else (watch.position - 3.0).coerceAtLeast(0.0)
-                    handoffGeneration++
-                    ensurePlaybackServiceStarted()
-                    latest.player.play(watch.seriesID, watch.episode, start)
-                    statusOverride = ""
-                    showHomePanel()
-                    panel.visibility = View.GONE
-                }.apply {
-                    gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                    setPadding(dp(12), dp(5), dp(12), dp(5))
-                }
-                rows.addView(row, fullWidthParams())
-            }
-            val scroll = ScrollView(this).apply {
-                isFillViewport = false
-                addView(rows)
-            }
-            panel.addView(scroll, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(340),
-            ))
+    private fun buildEmptyGuideCard(): View {
+        val code = app.handoffServer?.shortCode ?: "----"
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(28), dp(26), dp(28), dp(26))
+            background = roundedBackground(Color.rgb(20, 28, 41), Color.rgb(54, 68, 86), 1, radiusDp = 16)
+            addView(text("暂无播放记录", 24f, Color.WHITE, bold = true))
+            addView(spacer(10))
+            addView(text("1. 确认手机和电视连在同一个 Wi-Fi 局域网", 18f, Color.rgb(208, 218, 230)))
+            addView(spacer(6))
+            addView(text("2. 在手机端打开短剧，点击「投屏 / 接力」", 18f, Color.rgb(208, 218, 230)))
+            addView(spacer(6))
+            addView(text("3. 选择左侧设备码「$code」对应的电视，即可开始播放", 18f, Color.rgb(168, 224, 99), bold = true))
+            addView(spacer(12))
+            addView(text("接力成功后的剧集会自动保存在这里，以后打开直接按确定键就能继续看。", 15f, Color.rgb(142, 158, 178)))
         }
-        panel.addView(spacer(6))
-        panel.addView(button(if (app.model?.player?.isPresented == true) "返回播放菜单" else "返回待机") {
-            if (app.model?.player?.isPresented == true) showPlaybackMenu() else showHomePanel()
-            focusFirstControl()
-        }, fullWidthParams())
-        focusFirstControl()
+    }
+
+    private fun buildHistoryCard(watch: Watch, hero: Boolean): View {
+        val title = watch.title.ifBlank { "剧集 ${watch.seriesID}" }.take(48)
+        val episodeLabel = if (watch.total > 0) "第 ${watch.episode} / ${watch.total} 集" else "第 ${watch.episode} 集"
+        val progressLabel = when {
+            watch.finished -> if (hero) "已看完 · 按确定键从头播放" else "已看完"
+            watch.duration.isFinite() && watch.duration > 0.0 ->
+                "看到 ${formatHistoryPosition(watch.position)} / ${formatHistoryPosition(watch.duration)}"
+            watch.position.isFinite() && watch.position > 0.0 ->
+                "看到 ${formatHistoryPosition(watch.position)}"
+            else -> "准备播放"
+        }
+        val permille = watchProgressPermille(watch)
+
+        val normalBg = if (hero) {
+            roundedBackground(Color.rgb(22, 33, 46), Color.rgb(84, 118, 66), 2, radiusDp = 14)
+        } else {
+            roundedBackground(Color.rgb(20, 27, 39), Color.rgb(52, 65, 82), 1, radiusDp = 12)
+        }
+        val focusedBg = roundedBackground(Color.rgb(205, 255, 105), Color.WHITE, 3, radiusDp = if (hero) 14 else 12)
+        val pressedBg = roundedBackground(Color.rgb(164, 224, 49), Color.WHITE, 3, radiusDp = if (hero) 14 else 12)
+        val cardBg = StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_pressed), pressedBg)
+            addState(intArrayOf(android.R.attr.state_focused), focusedBg)
+            addState(intArrayOf(), normalBg)
+        }
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isFocusable = true
+            isFocusableInTouchMode = false
+            isClickable = true
+            background = cardBg
+            minimumHeight = dp(if (hero) 118 else 76)
+            setPadding(dp(if (hero) 20 else 18), dp(if (hero) 16 else 12), dp(20), dp(if (hero) 16 else 12))
+        }
+
+        val accentBar = if (hero) {
+            View(this).apply {
+                background = roundedBackground(Color.rgb(168, 224, 99), Color.TRANSPARENT, 0, radiusDp = 3)
+            }.also { bar ->
+                card.addView(bar, LinearLayout.LayoutParams(dp(5), dp(76)).apply { marginEnd = dp(16) })
+            }
+        } else null
+
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        card.addView(content, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+        val titleView = text(title, if (hero) 24f else 20f, Color.WHITE, bold = true).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, 0, 0, 0)
+        }
+        val epPill = pillBadge(
+            episodeLabel,
+            textColor = Color.rgb(205, 255, 105),
+            fillColor = Color.argb(42, 168, 224, 99),
+            textSizeSp = if (hero) 15f else 14f,
+        )
+        val progressView = text(progressLabel, if (hero) 16f else 15f, Color.rgb(176, 190, 208)).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, 0, 0, 0)
+        }
+        val ctaBadge = if (hero) {
+            pillBadge(
+                "▶ 继续",
+                textColor = Color.rgb(15, 22, 9),
+                fillColor = Color.rgb(168, 224, 99),
+                textSizeSp = 15f,
+            )
+        } else null
+
+        if (hero) {
+            val topLine = horizontalRow().apply { gravity = Gravity.CENTER_VERTICAL }
+            topLine.addView(titleView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            ctaBadge?.let { badge ->
+                topLine.addView(
+                    badge,
+                    LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                    ).apply { marginStart = dp(12) },
+                )
+            }
+            content.addView(topLine, fullWidthParams())
+            content.addView(spacer(10))
+            val metaLine = horizontalRow().apply { gravity = Gravity.CENTER_VERTICAL }
+            metaLine.addView(epPill)
+            metaLine.addView(
+                progressView,
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(12) },
+            )
+            content.addView(metaLine, fullWidthParams())
+        } else {
+            val rowLine = horizontalRow().apply { gravity = Gravity.CENTER_VERTICAL }
+            rowLine.addView(titleView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            rowLine.addView(
+                epPill,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { marginStart = dp(12) },
+            )
+            rowLine.addView(
+                progressView,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { marginStart = dp(10) },
+            )
+            content.addView(rowLine, fullWidthParams())
+        }
+
+        val (track, fill) = buildProgressBar(permille, heightDp = if (hero) 5 else 3)
+        content.addView(spacer(if (hero) 12 else 10))
+        content.addView(track)
+
+        fun applyCardFocusStyle(focused: Boolean) {
+            val darkInk = Color.rgb(15, 22, 9)
+            val darkSub = Color.rgb(34, 48, 22)
+            titleView.setTextColor(if (focused) darkInk else Color.WHITE)
+            progressView.setTextColor(if (focused) darkSub else Color.rgb(176, 190, 208))
+            epPill.setTextColor(if (focused) Color.rgb(205, 255, 105) else Color.rgb(205, 255, 105))
+            epPill.background = roundedBackground(
+                if (focused) darkInk else Color.argb(42, 168, 224, 99),
+                Color.TRANSPARENT,
+                0,
+                radiusDp = 6,
+            )
+            ctaBadge?.let { badge ->
+                badge.setTextColor(if (focused) Color.rgb(205, 255, 105) else darkInk)
+                badge.background = roundedBackground(
+                    if (focused) darkInk else Color.rgb(168, 224, 99),
+                    Color.TRANSPARENT,
+                    0,
+                    radiusDp = 8,
+                )
+            }
+            accentBar?.background = roundedBackground(
+                if (focused) darkInk else Color.rgb(168, 224, 99),
+                Color.TRANSPARENT,
+                0,
+                radiusDp = 3,
+            )
+            track.background = roundedBackground(
+                if (focused) Color.argb(56, 15, 22, 9) else Color.argb(46, 255, 255, 255),
+                Color.TRANSPARENT,
+                0,
+                radiusDp = if (hero) 5 else 3,
+            )
+            fill.background = roundedBackground(
+                if (focused) darkInk else Color.rgb(168, 224, 99),
+                Color.TRANSPARENT,
+                0,
+                radiusDp = if (hero) 5 else 3,
+            )
+        }
+
+        applyCardFocusStyle(focused = false)
+        card.setOnFocusChangeListener { view, focused ->
+            applyCardFocusStyle(focused)
+            animateFocusable(view, focused, scale = if (hero) 1.018f else 1.015f)
+        }
+        card.setOnClickListener { playWatch(watch) }
+        return card
+    }
+
+    private fun watchProgressPermille(watch: Watch): Int {
+        if (watch.finished) return 1000
+        if (!watch.position.isFinite() || !watch.duration.isFinite() || watch.duration <= 0.0) return 0
+        return ((watch.position / watch.duration) * 1000.0).toInt().coerceIn(0, 1000)
+    }
+
+    private fun buildProgressBar(permille: Int, heightDp: Int): Pair<LinearLayout, View> {
+        val track = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            weightSum = 1000f
+            background = roundedBackground(Color.argb(46, 255, 255, 255), Color.TRANSPARENT, 0, radiusDp = heightDp)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(heightDp))
+        }
+        val fill = View(this).apply {
+            background = roundedBackground(Color.rgb(168, 224, 99), Color.TRANSPARENT, 0, radiusDp = heightDp)
+        }
+        val clamped = permille.coerceIn(0, 1000)
+        fill.visibility = if (clamped > 0) View.VISIBLE else View.INVISIBLE
+        track.addView(
+            fill,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, clamped.coerceAtLeast(1).toFloat()),
+        )
+        return track to fill
+    }
+
+    private fun pillBadge(label: String, textColor: Int, fillColor: Int, textSizeSp: Float): TextView =
+        TextView(this).apply {
+            text = label
+            textSize = textSizeSp
+            setTextColor(textColor)
+            setTypeface(typeface, Typeface.BOLD)
+            maxLines = 1
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(3), dp(10), dp(3))
+            background = roundedBackground(fillColor, Color.TRANSPARENT, 0, radiusDp = 6)
+        }
+
+    private fun currentPlaybackStatusLabel(state: PlayerState?): String = when {
+        state == PlayerState.Playing || app.video.exo.isPlaying -> "播放中"
+        state == PlayerState.Buffering -> "缓冲中"
+        state == PlayerState.Resolving -> "解析中"
+        else -> "已暂停"
+    }
+
+    private fun updateHudLiveInfo() {
+        val playback = app.model?.player ?: return
+        hudStatusText?.text = currentPlaybackStatusLabel(playback.state)
+        hudSwitchText?.let { view ->
+            val switching = statusOverride.startsWith("正在切换到")
+            view.text = if (switching) statusOverride else ""
+            view.visibility = if (switching) View.VISIBLE else View.GONE
+        }
+        val pos = playback.video.position
+        val dur = playback.video.duration
+        val posText = if (pos.isFinite() && pos >= 0.0) formatHistoryPosition(pos) else "00:00"
+        val durText = if (dur.isFinite() && dur > 0.0) formatHistoryPosition(dur) else "--:--"
+        hudTimeText?.text = "$posText / $durText"
+        val permille = if (pos.isFinite() && dur.isFinite() && dur > 0.0) {
+            ((pos / dur) * 1000.0).toInt().coerceIn(0, 1000)
+        } else 0
+        hudProgressFill?.let { fill ->
+            val lp = fill.layoutParams as? LinearLayout.LayoutParams ?: return@let
+            val nextVis = if (permille > 0) View.VISIBLE else View.INVISIBLE
+            val nextWeight = permille.coerceAtLeast(1).toFloat()
+            if (fill.visibility != nextVis) fill.visibility = nextVis
+            if (lp.weight != nextWeight) {
+                lp.weight = nextWeight
+                fill.layoutParams = lp
+            }
+        }
     }
 
     private fun formatHistoryPosition(seconds: Double): String {
@@ -1110,39 +1607,78 @@ class LiteActivity : Activity() {
     }
 
     private fun refreshHomeDetails() {
-        if (!::details.isInitialized) return
         val server = app.handoffServer
         val model = app.model
-        val localIps = server?.localIpv4Addresses()?.take(3)?.joinToString(", ").orEmpty()
-        details.text = buildString {
-            append("版本：").append(BuildConfig.VERSION_NAME).append("\n")
-            append("接力服务：").append(server?.advertisedServiceName ?: "启动中").append("\n")
-            append("设备码：").append(server?.shortCode ?: "----").append("\n")
-            if (localIps.isNotBlank()) append("局域网：").append(localIps).append("\n")
-            append("协议：_hongguotv._tcp. · TCP\n")
-            append("播放器：").append(model?.player?.state?.javaClass?.simpleName ?: "未初始化").append("\n")
-            val recent = model?.history?.list?.firstOrNull()
-            if (recent != null) {
-                append("最近播放：").append(recent.title.ifBlank { recent.seriesID }.take(24))
-                    .append(" · 第 ").append(recent.episode).append(" 集")
-                if (!recent.finished && recent.position.isFinite() && recent.position > 0.0) {
-                    append(" · ").append(formatHistoryPosition(recent.position))
-                }
-                append("\n")
-            }
-            if (app.startupError.isNotBlank()) append("启动错误：").append(app.startupError).append("\n")
-            if (statusOverride.isNotBlank()) append("\n").append(statusOverride)
+        val playerState = model?.player?.state
+        val active = model?.player?.isPresented == true
+        val localIp = server?.localIpv4Addresses()?.firstOrNull().orEmpty()
+
+        homeCodeText?.text = server?.shortCode?.toCharArray()?.joinToString(" ") ?: "- - - -"
+        homeServiceText?.text = server?.advertisedServiceName ?: "接力服务启动中…"
+        homeIpText?.text = if (localIp.isNotBlank()) localIp else "等待 Wi-Fi"
+
+        val statusLabel = when {
+            statusOverride.isNotBlank() -> statusOverride
+            app.startupError.isNotBlank() -> "初始化异常"
+            playerState is PlayerState.Failed -> "播放失败"
+            active && playerState == PlayerState.Playing -> "正在播放"
+            active && playerState == PlayerState.Buffering -> "正在缓冲"
+            active && playerState == PlayerState.Resolving -> "正在解析"
+            server?.enabled == true -> "接力就绪"
+            else -> "等待接力"
         }
-        if (statusOverride.isNotBlank()) status.text = statusOverride
+        homeStatusText?.text = statusLabel
+        val dotColor = when {
+            playerState is PlayerState.Failed || app.startupError.isNotBlank() || statusOverride.startsWith("接力失败") ->
+                Color.rgb(255, 108, 108)
+            statusOverride.isNotBlank() || (active && playerState != PlayerState.Playing) ->
+                Color.rgb(255, 204, 88)
+            else -> Color.rgb(168, 224, 99)
+        }
+        homeStatusDot?.background = roundedBackground(dotColor, Color.TRANSPARENT, 0, radiusDp = 5)
+
+        val notice = buildString {
+            if (app.startupError.isNotBlank()) append("启动错误：").append(app.startupError)
+            if (statusOverride.isNotBlank()) {
+                if (isNotEmpty()) append("\n")
+                append(statusOverride)
+            }
+        }
+        homeNoticeText?.let { view ->
+            view.text = notice
+            view.visibility = if (notice.isNotBlank()) View.VISIBLE else View.GONE
+        }
     }
 
     private fun showDebugPanel() {
         setPanelPlacement(playback = false)
         panelMode = PanelMode.DEBUG
+        panel.visibility = View.VISIBLE
+        clearPanelViewRefs()
         panel.removeAllViews()
-        panel.addView(text("调试中心", 26f, Color.WHITE, true))
-        panel.addView(text("日志分类默认关闭；开启后才会写入诊断日志。", 14f, Color.LTGRAY))
-        panel.addView(spacer(6))
+
+        val header = horizontalRow().apply { gravity = Gravity.CENTER_VERTICAL }
+        header.addView(
+            text("调试中心", 28f, Color.WHITE, bold = true),
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        header.addView(text("日志分类默认关闭，开启后才会采集诊断日志", 15f, Color.rgb(148, 164, 184)))
+        panel.addView(header, fullWidthParams())
+        panel.addView(spacer(14))
+
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            clipChildren = false
+            clipToPadding = false
+        }
+        panel.addView(body, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        val leftContent = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            setPadding(dp(4), dp(2), dp(4), dp(4))
+        }
         DebugCategory.values().forEach { category ->
             lateinit var toggle: Button
             fun label(checked: Boolean) = (if (checked) "☑  " else "☐  ") + category.title
@@ -1151,15 +1687,29 @@ class LiteActivity : Activity() {
                 DebugCenter.setEnabled(category, checked)
                 toggle.text = label(checked)
                 refreshDebugLog()
+            }.apply {
+                textSize = 17f
+                minHeight = dp(48)
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                setPadding(dp(16), dp(8), dp(16), dp(8))
             }
-            toggle.gravity = Gravity.START or Gravity.CENTER_VERTICAL
-            panel.addView(toggle, fullWidthParams())
+            leftContent.addView(
+                toggle,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(8)
+                },
+            )
         }
-        panel.addView(spacer(4))
-        val row = horizontalRow()
-        row.addView(button("刷新日志") { refreshDebugLog() }, weightedParams())
-        row.addView(button("复制报告") { copyDebugReport() }, weightedParams())
-        row.addView(button("清空日志") {
+        leftContent.addView(spacer(8))
+
+        val row1 = horizontalRow()
+        row1.addView(button("刷新日志") { refreshDebugLog() }.apply { textSize = 16f; minHeight = dp(48) }, weightedParams())
+        row1.addView(button("复制报告") { copyDebugReport() }.apply { textSize = 16f; minHeight = dp(48) }, weightedParams(endMarginDp = 0))
+        leftContent.addView(row1, fullWidthParams())
+        leftContent.addView(spacer(8))
+
+        val row2 = horizontalRow()
+        row2.addView(button("清空日志") {
             AlertDialog.Builder(this)
                 .setTitle("清空诊断日志")
                 .setMessage("这会删除本机 Lite 诊断日志。")
@@ -1168,26 +1718,40 @@ class LiteActivity : Activity() {
                     DebugCenter.clearAll()
                     refreshDebugLog()
                 }.show()
-        }, weightedParams())
-        panel.addView(row)
+        }.apply { textSize = 16f; minHeight = dp(48) }, weightedParams())
+        row2.addView(button(if (app.model?.player?.isPresented == true) "返回播放" else "返回首页") {
+            if (app.model?.player?.isPresented == true) showPlaybackMenu() else showHomePanel()
+        }.apply { textSize = 16f; minHeight = dp(48) }, weightedParams(endMarginDp = 0))
+        leftContent.addView(row2, fullWidthParams())
 
-        val logView = text("", 11f, Color.rgb(168, 224, 99)).apply {
+        val leftScroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            clipChildren = false
+            clipToPadding = false
+            addView(leftContent)
+        }
+        body.addView(
+            leftScroll,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.34f).apply {
+                marginEnd = dp(20)
+            },
+        )
+
+        val logView = text("", 13f, Color.rgb(168, 224, 99)).apply {
             typeface = Typeface.MONOSPACE
             setTextIsSelectable(true)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
         }
         debugLogView = logView
-        panel.addView(ScrollView(this).apply {
+        val logContainer = ScrollView(this).apply {
             isFillViewport = true
+            background = roundedBackground(Color.rgb(10, 15, 23), Color.rgb(48, 62, 78), 1, radiusDp = 12)
             addView(logView)
-        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(240)))
-        panel.addView(spacer(4))
-        panel.addView(button("返回播放菜单") {
-            if (app.model?.player?.isPresented == true) showPlaybackMenu() else showHomePanel()
-        }, fullWidthParams())
+        }
+        body.addView(logContainer, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.66f))
         refreshDebugLog()
         focusFirstControl()
     }
-
     private fun debugSnapshot(): String = buildString {
         append("app=HongguoTV-Lite version=").append(BuildConfig.VERSION_NAME).append("\n")
         append("sdk=").append(android.os.Build.VERSION.SDK_INT).append("\n")
@@ -1204,6 +1768,7 @@ class LiteActivity : Activity() {
             .append(" source=").append("${model?.player?.sourceWidth ?: 0}x${model?.player?.sourceHeight ?: 0}")
             .append(" input=").append("${app.video.inputVideoWidth}x${app.video.inputVideoHeight}(par=${app.video.inputPixelWidthHeightRatio},rot=${app.video.inputRotationDegrees})")
             .append(" output=").append("${app.video.outputVideoWidth}x${app.video.outputVideoHeight}(par=${app.video.outputPixelWidthHeightRatio},urot=${app.video.outputUnappliedRotationDegrees})\n")
+        append("playback_diag=").append(PlaybackDiagnostics.compactSnapshotSummary()).append("\n")
         if (app.startupError.isNotBlank()) append("startup_error=").append(app.startupError).append("\n")
     }
 
@@ -1233,7 +1798,10 @@ class LiteActivity : Activity() {
             if (manual) Toast.makeText(this, "正在检查更新", Toast.LENGTH_SHORT).show()
             return
         }
-        if (manual && ::status.isInitialized) statusOverride = "正在检查 GitHub Release 更新……"
+        if (manual) {
+            statusOverride = "正在检查 GitHub Release 更新……"
+            if (panelMode == PanelMode.HOME && panel.visibility == View.VISIBLE) refreshHomeDetails()
+        }
         val appCtx = applicationContext
         Thread({
             try {
@@ -1355,6 +1923,8 @@ class LiteActivity : Activity() {
                 val focusKey = focusedTag?.takeIf { it.startsWith("playback:") }?.removePrefix("playback:")
                 if (statusOverride.startsWith("正在切换到")) statusOverride = ""
                 showPlaybackMenu(focusKey)
+            } else if (panelMode == PanelMode.PLAYBACK && panel.visibility == View.VISIBLE) {
+                updateHudLiveInfo()
             }
             lastWasPlaying = playerState == PlayerState.Playing
         } else {
@@ -1373,14 +1943,10 @@ class LiteActivity : Activity() {
             }
             lastWasPlaying = false
         }
+        if (panelMode == PanelMode.PLAYBACK && panel.visibility == View.VISIBLE) {
+            updateHudLiveInfo()
+        }
         if (panelMode == PanelMode.HOME && panel.visibility == View.VISIBLE) {
-            status.text = if (statusOverride.isNotBlank()) statusOverride else when {
-                playerState is PlayerState.Failed -> "播放失败"
-                active && playerState == PlayerState.Playing -> "正在播放"
-                active && playerState == PlayerState.Buffering -> "正在缓冲视频"
-                active && playerState == PlayerState.Resolving -> "正在解析视频地址"
-                else -> "等待手机接力"
-            }
             refreshHomeDetails()
         }
     }
@@ -1398,12 +1964,12 @@ class LiteActivity : Activity() {
     private fun button(label: String, click: () -> Unit): Button =
         Button(this).apply {
             text = label
-            textSize = 16f
+            textSize = 18f
             isAllCaps = false
             isFocusable = true
             isFocusableInTouchMode = false
-            minHeight = dp(52)
-            setPadding(dp(12), dp(7), dp(12), dp(7))
+            minHeight = dp(54)
+            setPadding(dp(16), dp(9), dp(16), dp(9))
             background = focusButtonBackground()
             setTextColor(
                 ColorStateList(
@@ -1423,71 +1989,34 @@ class LiteActivity : Activity() {
     private fun focusButtonBackground(): StateListDrawable = StateListDrawable().apply {
         addState(
             intArrayOf(android.R.attr.state_pressed),
-            roundedBackground(Color.rgb(164, 224, 49), Color.WHITE, 3),
+            roundedBackground(Color.rgb(164, 224, 49), Color.WHITE, 3, radiusDp = 11),
         )
         addState(
             intArrayOf(android.R.attr.state_focused),
-            roundedBackground(Color.rgb(205, 255, 105), Color.WHITE, 3),
+            roundedBackground(Color.rgb(205, 255, 105), Color.WHITE, 3, radiusDp = 11),
         )
         addState(
             intArrayOf(),
-            roundedBackground(Color.rgb(36, 45, 58), Color.rgb(117, 134, 154), 1),
+            roundedBackground(Color.rgb(26, 35, 48), Color.rgb(74, 92, 114), 1, radiusDp = 11),
         )
     }
 
-    private fun focusRowBackground(): StateListDrawable = StateListDrawable().apply {
-        addState(
-            intArrayOf(android.R.attr.state_pressed),
-            roundedBackground(Color.rgb(61, 88, 34), Color.rgb(222, 255, 163), 2),
-        )
-        addState(
-            intArrayOf(android.R.attr.state_focused),
-            roundedBackground(Color.rgb(46, 63, 31), Color.rgb(205, 255, 105), 3),
-        )
-        addState(
-            intArrayOf(),
-            roundedBackground(Color.TRANSPARENT, Color.TRANSPARENT, 0),
-        )
-    }
-
-    private fun roundedBackground(fill: Int, stroke: Int, strokeDp: Int): GradientDrawable =
+    private fun roundedBackground(fill: Int, stroke: Int, strokeDp: Int, radiusDp: Int = 10): GradientDrawable =
         GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(9).toFloat()
+            cornerRadius = dp(radiusDp).toFloat()
             setColor(fill)
             if (strokeDp > 0) setStroke(dp(strokeDp), stroke)
         }
 
-    private fun animateFocusable(view: View, focused: Boolean) {
+    private fun animateFocusable(view: View, focused: Boolean, scale: Float = 1.035f) {
         view.animate().cancel()
         view.animate()
-            .scaleX(if (focused) 1.035f else 1f)
-            .scaleY(if (focused) 1.035f else 1f)
+            .scaleX(if (focused) scale else 1f)
+            .scaleY(if (focused) scale else 1f)
             .setDuration(100L)
             .start()
         view.elevation = if (focused) dp(9).toFloat() else dp(1).toFloat()
-    }
-
-    private fun styleCheckboxFocus(checkBox: CheckBox) {
-        checkBox.isFocusable = true
-        checkBox.isFocusableInTouchMode = false
-        checkBox.setPadding(dp(8), dp(5), dp(8), dp(5))
-        checkBox.background = focusRowBackground()
-        checkBox.buttonTintList = ColorStateList(
-            arrayOf(
-                intArrayOf(android.R.attr.state_focused),
-                intArrayOf(android.R.attr.state_checked),
-                intArrayOf(),
-            ),
-            intArrayOf(Color.rgb(205, 255, 105), Color.rgb(168, 224, 99), Color.LTGRAY),
-        )
-        checkBox.setTextColor(
-            ColorStateList(
-                arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf()),
-                intArrayOf(Color.rgb(225, 255, 187), Color.WHITE),
-            ),
-        )
-        checkBox.setOnFocusChangeListener { view, focused -> animateFocusable(view, focused) }
     }
 
     private fun horizontalRow() = LinearLayout(this).apply {
@@ -1497,8 +2026,8 @@ class LiteActivity : Activity() {
         clipToPadding = false
     }
 
-    private fun weightedParams() =
-        LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) }
+    private fun weightedParams(endMarginDp: Int = 8) =
+        LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(endMarginDp) }
 
     private fun fullWidthParams() =
         LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
