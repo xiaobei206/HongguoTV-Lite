@@ -76,7 +76,7 @@ data class TvHandoffDeviceInfoReply(
     val platform: String = "android-tv",
     val appName: String = "红果 TV Lite",
     val appVersion: String = BuildConfig.VERSION_NAME,
-    val capabilities: List<String> = listOf("device_info", "play_ack_v2"),
+    val capabilities: List<String> = listOf("device_info", "play", "play_ack"),
 )
 
 class TvHandoffServer(context: Context) {
@@ -947,16 +947,23 @@ object TvHandoffProtocol {
         .put("protocol", PROTOCOL_VERSION)
         .put("type", "device_info_ack")
         .put("transferId", reply.transferId)
+        .put("transfer_id", reply.transferId)
         .put("accepted", reply.accepted)
         .put("deviceId", reply.deviceId)
+        .put("device_id", reply.deviceId)
         .put("displayName", reply.displayName)
+        .put("display_name", reply.displayName)
         .put("manufacturer", reply.manufacturer)
         .put("model", reply.model)
         .put("shortCode", reply.shortCode)
+        .put("short_code", reply.shortCode)
         .put("deviceType", reply.deviceType)
+        .put("device_type", reply.deviceType)
         .put("platform", reply.platform)
         .put("appName", reply.appName)
+        .put("app_name", reply.appName)
         .put("appVersion", reply.appVersion)
+        .put("app_version", reply.appVersion)
         .put("capabilities", JSONArray(reply.capabilities))
         .toString() + "\n"
 
@@ -994,17 +1001,35 @@ object TvHandoffProtocol {
         .put("protocol", PROTOCOL_VERSION)
         .put("type", "play_ack")
         .put("transferId", reply.transferId)
+        .put("transfer_id", reply.transferId)
         .put("accepted", reply.accepted)
         .put("state", reply.state)
         .put("message", reply.message)
         .put("deviceId", reply.deviceId)
+        .put("device_id", reply.deviceId)
         .apply {
-            if (reply.displayName.isNotBlank()) put("displayName", reply.displayName)
-            if (reply.deviceType.isNotBlank()) put("deviceType", reply.deviceType)
-            if (reply.seriesId.isNotBlank()) put("seriesId", reply.seriesId)
-            if (reply.seriesTitle.isNotBlank()) put("seriesTitle", reply.seriesTitle)
-            if (reply.episode > 0) put("episode", reply.episode)
-            if (reply.positionMs > 0L) put("positionMs", reply.positionMs)
+            if (reply.displayName.isNotBlank()) {
+                put("displayName", reply.displayName)
+                put("display_name", reply.displayName)
+            }
+            if (reply.deviceType.isNotBlank()) {
+                put("deviceType", reply.deviceType)
+                put("device_type", reply.deviceType)
+            }
+            if (reply.seriesId.isNotBlank()) {
+                put("seriesId", reply.seriesId)
+                put("series_id", reply.seriesId)
+            }
+            if (reply.seriesTitle.isNotBlank()) {
+                put("seriesTitle", reply.seriesTitle)
+                put("series_title", reply.seriesTitle)
+            }
+            if (reply.episode > 0) {
+                put("episode", reply.episode)
+                put("episodeNumber", reply.episode)
+            }
+            if (reply.positionMs >= 0L) put("positionMs", reply.positionMs)
+            if (reply.positionMs >= 0L) put("position_ms", reply.positionMs)
         }
         .toString() + "\n"
 
