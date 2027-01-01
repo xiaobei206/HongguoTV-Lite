@@ -1,0 +1,591 @@
+package com.xiaobei206.hongguotvlite
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.app.ProgressDialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.pm.ActivityInfo
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.View
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.CheckBox
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import androidx.media3.ui.PlayerView
+import com.xiaobei206.hongguotvlite.model.PlayerState
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
+
+/** Android 5+ receiver-only UI: no content catalogue, ranking, search, or detail browser. */
+class LiteActivity : Activity() {
+    private lateinit var app: TvApplication
+    private lateinit var playerView: PlayerView
+    private lateinit var panel: LinearLayout
+    private lateinit var status: TextView
+    private lateinit var details: TextView
+    private var panelMode = PanelMode.HOME
+    private var statusOverride = ""
+    private var lastWasPlaying = false
+    private var debugLogView: TextView? = null
+    private val updateCheckRunning = AtomicBoolean(false)
+    private val handler = Handler(Looper.getMainLooper())
+
+    private enum class PanelMode { HOME, DEBUG }
+
+    private val ticker = object : Runnable {
+        override fun run() {
+            renderPlaybackState()
+            handler.postDelayed(this, 500L)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        window.decorView.systemUiVisibility =
+            View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+
+        app = application as TvApplication
+        DebugCenter.startNewSession()
+        DebugCenter.record(DebugCategory.APP_DATA, "HongguoTV Lite started; version=${BuildConfig.VERSION_NAME}")
+
+        val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        playerView = PlayerView(this).apply {
+            useController = false
+            setShutterBackgroundColor(Color.BLACK)
+            setKeepScreenOn(false)
+            player = if (::app.isInitialized) runCatching { app.video.exo }.getOrNull() else null
+        }
+        root.addView(
+            playerView,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
+        )
+
+        panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(28), dp(24), dp(28), dp(24))
+            background = GradientDrawable().apply {
+                setColor(Color.argb(238, 16, 21, 30))
+                cornerRadius = dp(18).toFloat()
+                setStroke(dp(1), Color.rgb(72, 88, 106))
+            }
+            elevation = dp(12).toFloat()
+        }
+        root.addView(panel, FrameLayout.LayoutParams(dp(560), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        setContentView(root)
+        showHomePanel()
+        renderPlaybackState()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        app.handoffServer?.let { server ->
+            server.updateListener(if (server.enabled) ::handleHandoffRequest else null)
+            server.setForeground(true)
+        }
+        handler.removeCallbacks(ticker)
+        handler.post(ticker)
+        maybeCheckUpdatesAutomatically()
+    }
+
+    override fun onStop() {
+        handler.removeCallbacks(ticker)
+        app.handoffServer?.let { server ->
+            server.updateListener(null)
+            server.setForeground(false)
+        }
+        app.model?.let { model ->
+            runCatching { model.player.leaveApp() }
+            runCatching { model.history.persistNow() }
+            runCatching { model.saveSession(model.session()) }
+            runCatching { model.flush(timeoutMs = 250L) }
+        }
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        if (::playerView.isInitialized) runCatching { playerView.player = null }
+        super.onDestroy()
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        val model = app.model
+        when (keyCode) {
+            KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> {
+                if (panelMode == PanelMode.DEBUG) {
+                    showHomePanel()
+                } else if (panel.visibility == View.VISIBLE && model?.player?.isPresented == true) {
+                    panel.visibility = View.GONE
+                } else if (panel.visibility != View.VISIBLE) {
+                    showHomePanel()
+                } else {
+                    statusOverride = ""
+                    showHomePanel()
+                }
+                return true
+            }
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_SPACE -> {
+                if (model?.player?.isPresented == true) {
+                    model.player.togglePause()
+                    return true
+                }
+            }
+            KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                if (model?.player?.isPresented == true) {
+                    model.player.skip(-10.0)
+                    return true
+                }
+            }
+            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                if (model?.player?.isPresented == true) {
+                    model.player.skip(10.0)
+                    return true
+                }
+            }
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
+            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
+            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                if (panel.visibility != View.VISIBLE) {
+                    showHomePanel()
+                    return true
+                }
+            }
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    private fun handleHandoffRequest(request: TvHandoffRequest, reply: (TvHandoffReply) -> Unit) {
+        val receivedAt = SystemClock.elapsedRealtime()
+        val transferFp = DebugCenter.shortFingerprint(request.transferId)
+        runOnUiThread {
+            val model = app.model
+            val server = app.handoffServer
+            if (model == null) {
+                reply(
+                    TvHandoffReply(
+                        request.transferId, false,
+                        "电视播放器尚未初始化：${app.startupError}",
+                        server?.deviceId.orEmpty(), state = "failed",
+                        displayName = server?.displayName.orEmpty(),
+                    ),
+                )
+                return@runOnUiThread
+            }
+            statusOverride = "正在加载手机接力任务……"
+            showHomePanel()
+            DebugCenter.record(
+                DebugCategory.HANDOFF,
+                "lite_inbound_start transfer_fp=$transferFp series=${request.seriesId} ep=${request.episode} pos_ms=${request.positionMs}",
+            )
+            runCatching {
+                model.player.play(request.seriesId, request.episode, request.positionMs.coerceAtLeast(0L) / 1000.0)
+            }.onFailure { error ->
+                val failure = TvHandoffReply(
+                    request.transferId, false, error.message ?: "无法启动播放",
+                    server?.deviceId.orEmpty(), state = "failed",
+                    displayName = server?.displayName.orEmpty(),
+                )
+                DebugCenter.record(DebugCategory.HANDOFF, "lite_inbound_start_failed transfer_fp=$transferFp type=${error.javaClass.simpleName}")
+                reply(failure)
+                return@runOnUiThread
+            }
+
+            model.scope.launch {
+                var waitedMs = 0L
+                var observed: PlayerState = model.player.state
+                while (waitedMs < 34_000L) {
+                    observed = model.player.state
+                    val sameTarget = model.player.seriesID == request.seriesId &&
+                        model.player.number == request.episode
+                    if (!sameTarget || !model.player.isPresented || observed == PlayerState.Idle ||
+                        observed == PlayerState.Playing || observed is PlayerState.Failed
+                    ) break
+                    delay(250L)
+                    waitedMs += 250L
+                }
+
+                val sameTarget = model.player.seriesID == request.seriesId && model.player.number == request.episode
+                val current = sameTarget && model.player.isPresented
+                val title = request.seriesTitle.ifBlank { request.seriesId }
+                val selfName = server?.displayName.orEmpty().ifBlank { "电视" }
+                val result = when {
+                    !sameTarget -> TvHandoffReply(
+                        request.transferId, false, "播放任务已被其他操作替代",
+                        server?.deviceId.orEmpty(), state = "cancelled", displayName = selfName,
+                    )
+                    !current || observed == PlayerState.Idle -> TvHandoffReply(
+                        request.transferId, false, "电视已取消当前播放任务",
+                        server?.deviceId.orEmpty(), state = "cancelled", displayName = selfName,
+                    )
+                    observed == PlayerState.Playing -> TvHandoffReply(
+                        transferId = request.transferId,
+                        accepted = true,
+                        message = "$selfName 已开始播放《$title》第 ${request.episode} 集",
+                        deviceId = server?.deviceId.orEmpty(),
+                        state = "playing",
+                        displayName = selfName,
+                        deviceType = "tv",
+                        seriesId = request.seriesId,
+                        seriesTitle = title,
+                        episode = request.episode,
+                        positionMs = request.positionMs.coerceAtLeast(0L),
+                    )
+                    observed is PlayerState.Failed -> TvHandoffReply(
+                        request.transferId, false, observed.message.ifBlank { "视频加载失败" },
+                        server?.deviceId.orEmpty(), state = "failed", displayName = selfName,
+                    )
+                    else -> TvHandoffReply(
+                        request.transferId, false, "电视等待视频加载超时",
+                        server?.deviceId.orEmpty(), state = "timeout", displayName = selfName,
+                    )
+                }
+                val elapsed = (SystemClock.elapsedRealtime() - receivedAt).coerceAtLeast(0L)
+                DebugCenter.record(
+                    DebugCategory.HANDOFF,
+                    "lite_inbound_done transfer_fp=$transferFp accepted=${result.accepted} state=${result.state} elapsed_ms=$elapsed player_state=${observed.javaClass.simpleName}",
+                )
+                runCatching { reply(result) }
+                runOnUiThread {
+                    statusOverride = if (result.accepted) "" else "接力失败：${result.message}"
+                    if (result.accepted) {
+                        panelMode = PanelMode.HOME
+                        panel.visibility = View.GONE
+                    } else {
+                        showHomePanel()
+                    }
+                    Toast.makeText(
+                        applicationContext,
+                        if (result.accepted) "已接收接力：第 ${request.episode} 集" else "接力失败：${result.message}",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+            }
+        }
+    }
+
+    private fun showHomePanel() {
+        panelMode = PanelMode.HOME
+        panel.removeAllViews()
+        panel.addView(text("红果 TV Lite", 30f, Color.WHITE, true))
+        panel.addView(text("Android 5+ · 自有协议接收端", 15f, Color.LTGRAY))
+        panel.addView(spacer(14))
+        status = text("等待手机接力", 21f, Color.rgb(168, 224, 99), true)
+        details = text("", 15f, Color.rgb(210, 218, 228))
+        panel.addView(status)
+        panel.addView(spacer(8))
+        panel.addView(details)
+        panel.addView(spacer(12))
+
+        val row1 = horizontalRow()
+        row1.addView(button("调试中心") { showDebugPanel() }, weightedParams())
+        row1.addView(button("检查更新") { checkForUpdates(manual = true) }, weightedParams())
+        panel.addView(row1)
+
+        val model = app.model
+        if (model?.player?.isPresented == true) {
+            panel.addView(spacer(8))
+            val row2 = horizontalRow()
+            row2.addView(button(if (model.player.state == PlayerState.Playing) "暂停" else "继续播放") {
+                model.player.togglePause()
+                statusOverride = ""
+            }, weightedParams())
+            row2.addView(button("快退 10 秒") { model.player.skip(-10.0) }, weightedParams())
+            row2.addView(button("快进 10 秒") { model.player.skip(10.0) }, weightedParams())
+            panel.addView(row2)
+            panel.addView(spacer(4))
+            panel.addView(button("停止播放") {
+                model.player.leave()
+                statusOverride = ""
+                showHomePanel()
+            }, fullWidthParams())
+            panel.addView(button("隐藏面板") { panel.visibility = View.GONE }, fullWidthParams())
+        } else {
+            panel.addView(spacer(8))
+            panel.addView(button("隐藏待机面板") { panel.visibility = View.GONE }, fullWidthParams())
+        }
+        refreshHomeDetails()
+    }
+
+    private fun refreshHomeDetails() {
+        if (!::details.isInitialized) return
+        val server = app.handoffServer
+        val model = app.model
+        val localIps = server?.localIpv4Addresses()?.take(3)?.joinToString(", ").orEmpty()
+        details.text = buildString {
+            append("版本：").append(BuildConfig.VERSION_NAME).append("\n")
+            append("接力服务：").append(server?.advertisedServiceName ?: "启动中").append("\n")
+            append("设备码：").append(server?.shortCode ?: "----").append("\n")
+            if (localIps.isNotBlank()) append("局域网：").append(localIps).append("\n")
+            append("协议：_hongguotv._tcp. · TCP\n")
+            append("播放器：").append(model?.player?.state?.javaClass?.simpleName ?: "未初始化").append("\n")
+            if (app.startupError.isNotBlank()) append("启动错误：").append(app.startupError).append("\n")
+            if (statusOverride.isNotBlank()) append("\n").append(statusOverride)
+        }
+        if (statusOverride.isNotBlank()) status.text = statusOverride
+    }
+
+    private fun showDebugPanel() {
+        panelMode = PanelMode.DEBUG
+        panel.removeAllViews()
+        panel.addView(text("调试中心", 26f, Color.WHITE, true))
+        panel.addView(text("日志分类默认关闭；开启后才会写入诊断日志。", 14f, Color.LTGRAY))
+        panel.addView(spacer(6))
+        DebugCategory.values().forEach { category ->
+            panel.addView(CheckBox(this).apply {
+                text = category.title
+                textSize = 16f
+                setTextColor(Color.WHITE)
+                isFocusable = true
+                isChecked = DebugCenter.isEnabled(category)
+                setOnCheckedChangeListener { _, checked ->
+                    DebugCenter.setEnabled(category, checked)
+                    refreshDebugLog()
+                }
+            })
+        }
+        panel.addView(spacer(4))
+        val row = horizontalRow()
+        row.addView(button("刷新日志") { refreshDebugLog() }, weightedParams())
+        row.addView(button("复制报告") { copyDebugReport() }, weightedParams())
+        row.addView(button("清空日志") {
+            AlertDialog.Builder(this)
+                .setTitle("清空诊断日志")
+                .setMessage("这会删除本机 Lite 诊断日志。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("清空") { _, _ ->
+                    DebugCenter.clearAll()
+                    refreshDebugLog()
+                }.show()
+        }, weightedParams())
+        panel.addView(row)
+
+        debugLogView = text("", 11f, Color.rgb(168, 224, 99)).apply {
+            typeface = Typeface.MONOSPACE
+            setTextIsSelectable(true)
+        }
+        panel.addView(ScrollView(this).apply {
+            isFillViewport = true
+            addView(debugLogView)
+        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(240)))
+        panel.addView(spacer(4))
+        panel.addView(button("返回接力待机") { showHomePanel() }, fullWidthParams())
+        refreshDebugLog()
+    }
+
+    private fun debugSnapshot(): String = buildString {
+        append("app=HongguoTV-Lite version=").append(BuildConfig.VERSION_NAME).append("\n")
+        append("sdk=").append(android.os.Build.VERSION.SDK_INT).append("\n")
+        append("manufacturer=").append(android.os.Build.MANUFACTURER).append("\n")
+        append("model=").append(android.os.Build.MODEL).append("\n")
+        append("server=").append(app.handoffServer?.diagnosticSummary().orEmpty()).append("\n")
+        val model = app.model
+        append("player_state=").append(model?.player?.state?.javaClass?.simpleName ?: "unavailable")
+            .append(" series_fp=").append(DebugCenter.shortFingerprint(model?.player?.seriesID))
+            .append(" episode=").append(model?.player?.number ?: 0).append("\n")
+        if (app.startupError.isNotBlank()) append("startup_error=").append(app.startupError).append("\n")
+    }
+
+    private fun refreshDebugLog() {
+        val categories = DebugCenter.enabledCategories().ifEmpty { DebugCategory.values().toSet() }
+        debugLogView?.text = DebugCenter.buildReport(debugSnapshot(), categories).takeLast(8_000)
+    }
+
+    private fun copyDebugReport() {
+        val categories = DebugCenter.enabledCategories().ifEmpty { DebugCategory.values().toSet() }
+        val report = DebugCenter.buildReport(debugSnapshot(), categories)
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("Hongguo TV Lite debug report", report))
+        Toast.makeText(this, "调试报告已复制", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun maybeCheckUpdatesAutomatically() {
+        val prefs = getSharedPreferences("lite_update_preferences", Context.MODE_PRIVATE)
+        val last = prefs.getLong("last_auto_check_ms", 0L)
+        if (System.currentTimeMillis() - last < 6 * 60 * 60 * 1000L) return
+        prefs.edit().putLong("last_auto_check_ms", System.currentTimeMillis()).apply()
+        checkForUpdates(manual = false)
+    }
+
+    private fun checkForUpdates(manual: Boolean) {
+        if (!updateCheckRunning.compareAndSet(false, true)) {
+            if (manual) Toast.makeText(this, "正在检查更新", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (manual && ::status.isInitialized) statusOverride = "正在检查 GitHub Release 更新……"
+        Thread({
+            try {
+                DebugCenter.record(DebugCategory.UPDATE_INSTALL, "update_check_start current=${BuildConfig.VERSION_NAME}")
+                val info = AppUpdateManager.checkLatest(this, BuildConfig.VERSION_NAME)
+                DebugCenter.record(DebugCategory.UPDATE_INSTALL, "update_check_done remote=${info.version} available=${info.updateAvailable}")
+                runOnUiThread {
+                    statusOverride = ""
+                    if (info.updateAvailable) {
+                        AlertDialog.Builder(this)
+                            .setTitle("发现新版本 v${info.version}")
+                            .setMessage(
+                                (info.releaseNotes.ifBlank { "有新的 Lite 版本可用。" }.take(1_500)) +
+                                    "\n\n下载后将校验 SHA-256，再交由 Android 系统确认安装。",
+                            )
+                            .setNegativeButton("稍后", null)
+                            .setPositiveButton("下载并安装") { _, _ -> downloadAndInstall(info) }
+                            .show()
+                    } else if (manual) {
+                        Toast.makeText(this, "当前已是最新版本", Toast.LENGTH_SHORT).show()
+                    }
+                    if (panelMode == PanelMode.HOME && panel.visibility == View.VISIBLE) refreshHomeDetails()
+                }
+            } catch (error: Exception) {
+                DebugCenter.record(
+                    DebugCategory.UPDATE_INSTALL,
+                    "update_check_failed type=${error.javaClass.simpleName}",
+                )
+                runOnUiThread {
+                    statusOverride = ""
+                    if (manual) {
+                        AlertDialog.Builder(this)
+                            .setTitle("检查更新失败")
+                            .setMessage(error.message ?: error.javaClass.simpleName)
+                            .setPositiveButton("确定", null)
+                            .show()
+                    }
+                    if (panelMode == PanelMode.HOME && panel.visibility == View.VISIBLE) refreshHomeDetails()
+                }
+            } finally {
+                updateCheckRunning.set(false)
+            }
+        }, "LiteUpdateCheck").apply { isDaemon = true }.start()
+    }
+
+    private fun downloadAndInstall(info: AppUpdateInfo) {
+        val progress = ProgressDialog(this).apply {
+            setTitle("红果 TV Lite 更新")
+            setMessage("正在下载并校验 APK……")
+            setProgressStyle(ProgressDialog.STYLE_SPINNER)
+            setCancelable(false)
+            show()
+        }
+        Thread({
+            try {
+                val apk = AppUpdateManager.downloadAndVerify(this, info) { percent ->
+                    runOnUiThread { progress.setMessage("正在下载并校验 APK：$percent%") }
+                }
+                DebugCenter.recordCritical(DebugCategory.UPDATE_INSTALL, "update_download_verified file=${apk.name} bytes=${apk.length()}")
+                val result = AppUpdateManager.startInstaller(this, apk)
+                runOnUiThread {
+                    progress.dismiss()
+                    val message = when (result) {
+                        UpdateInstallResult.INSTALLER_OPENED -> "已打开系统安装器，请确认安装。"
+                        UpdateInstallResult.INSTALL_PERMISSION_SETTINGS_OPENED -> "请允许 Lite 安装此来源的应用，然后返回继续。"
+                        UpdateInstallResult.SESSION_SUBMITTED -> "已提交系统安装会话，请按系统提示完成安装。"
+                        UpdateInstallResult.FALLBACK_REQUIRED -> "系统安装器未能启动，请打开调试中心查看安装日志。"
+                    }
+                    AlertDialog.Builder(this).setTitle("更新下载完成").setMessage(message)
+                        .setPositiveButton("确定", null).show()
+                }
+            } catch (error: Exception) {
+                DebugCenter.record(DebugCategory.UPDATE_INSTALL, "update_download_failed type=${error.javaClass.simpleName}")
+                runOnUiThread {
+                    progress.dismiss()
+                    AlertDialog.Builder(this).setTitle("下载或校验更新失败")
+                        .setMessage(error.message ?: error.javaClass.simpleName)
+                        .setPositiveButton("确定", null).show()
+                }
+            }
+        }, "LiteUpdateDownload").apply { isDaemon = true }.start()
+    }
+
+    private fun renderPlaybackState() {
+        if (!::panel.isInitialized) return
+        val model = app.model
+        val playerState = model?.player?.state
+        val active = model?.player?.isPresented == true
+        val playingOrLoading = active && (
+            playerState == PlayerState.Playing || playerState == PlayerState.Buffering ||
+                playerState == PlayerState.Resolving
+            )
+        if (playingOrLoading) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            playerView.keepScreenOn = true
+            if (panelMode != PanelMode.DEBUG && playerState == PlayerState.Playing) panel.visibility = View.GONE
+            lastWasPlaying = playerState == PlayerState.Playing
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            playerView.keepScreenOn = false
+            if (panelMode != PanelMode.DEBUG) {
+                if (panel.visibility != View.VISIBLE && playerState is PlayerState.Failed) {
+                    statusOverride = "播放失败：${playerState.message}"
+                    showHomePanel()
+                } else if (panel.visibility != View.VISIBLE && lastWasPlaying) {
+                    statusOverride = ""
+                    showHomePanel()
+                }
+            }
+            lastWasPlaying = false
+        }
+        if (panelMode == PanelMode.HOME && panel.visibility == View.VISIBLE) {
+            status.text = if (statusOverride.isNotBlank()) statusOverride else when {
+                playerState is PlayerState.Failed -> "播放失败"
+                active && playerState == PlayerState.Playing -> "正在播放"
+                active && playerState == PlayerState.Buffering -> "正在缓冲视频"
+                active && playerState == PlayerState.Resolving -> "正在解析视频地址"
+                else -> "等待手机接力"
+            }
+            refreshHomeDetails()
+        }
+    }
+
+    private fun text(value: String, size: Float, color: Int, bold: Boolean = false): TextView =
+        TextView(this).apply {
+            text = value
+            textSize = size
+            setTextColor(color)
+            if (bold) setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            setPadding(0, dp(3), 0, dp(3))
+        }
+
+    private fun button(label: String, click: () -> Unit): Button =
+        Button(this).apply {
+            text = label
+            textSize = 16f
+            isAllCaps = false
+            isFocusable = true
+            setOnClickListener { click() }
+        }
+
+    private fun horizontalRow() = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+    }
+
+    private fun weightedParams() =
+        LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) }
+
+    private fun fullWidthParams() =
+        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+
+    private fun spacer(heightDp: Int) = View(this).apply {
+        layoutParams = LinearLayout.LayoutParams(1, dp(heightDp))
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
+}
