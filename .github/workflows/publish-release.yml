@@ -111,7 +111,7 @@ jobs:
 
       - name: Run protocol tests and build signed APK
         env:
-          RELEASE_KEYSTORE_PATH: release.jks
+          RELEASE_KEYSTORE_PATH: app/release.jks
           RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
