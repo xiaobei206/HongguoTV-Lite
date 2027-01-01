@@ -585,9 +585,7 @@ class LiteActivity : Activity() {
             panel.addView(row3)
             panel.addView(spacer(4))
             panel.addView(button("停止播放") {
-                model.player.leave()
-                statusOverride = ""
-                showHomePanel()
+                stopCurrentPlayback()
             }, fullWidthParams())
             panel.addView(button("隐藏面板") { panel.visibility = View.GONE }, fullWidthParams())
         } else {
@@ -873,14 +871,14 @@ class LiteActivity : Activity() {
             playerView.keepScreenOn = true
             // Only auto-hide on the transition into playback. If this ran on every tick,
             // the panel disappeared again 500 ms after any remote key tried to open it.
-            if (panelMode != PanelMode.DEBUG && playerState == PlayerState.Playing && !lastWasPlaying) {
+            if (panelMode == PanelMode.HOME && playerState == PlayerState.Playing && !lastWasPlaying) {
                 panel.visibility = View.GONE
             }
             lastWasPlaying = playerState == PlayerState.Playing
         } else {
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             playerView.keepScreenOn = false
-            if (panelMode != PanelMode.DEBUG) {
+            if (panelMode == PanelMode.HOME) {
                 if (panel.visibility != View.VISIBLE && playerState is PlayerState.Failed) {
                     statusOverride = "播放失败：${playerState.message}"
                     showHomePanel()
