@@ -546,6 +546,7 @@ class LiteActivity : Activity() {
 
     private fun showHomePanel() {
         panelMode = PanelMode.HOME
+        panel.visibility = View.VISIBLE
         panel.removeAllViews()
         panel.addView(text("红果 TV Lite", 30f, Color.WHITE, true))
         panel.addView(text("Android 5+ · 自有协议接收端", 15f, Color.LTGRAY))
