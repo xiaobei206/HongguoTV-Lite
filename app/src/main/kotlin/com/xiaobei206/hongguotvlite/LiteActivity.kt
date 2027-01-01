@@ -56,6 +56,8 @@ class LiteActivity : Activity() {
     private var debugLogView: TextView? = null
     private val updateCheckRunning = AtomicBoolean(false)
     private val handler = Handler(Looper.getMainLooper())
+    private var backArmedUntilMs = 0L
+    private var lastBackHandledAtMs = 0L
 
     private enum class PanelMode { HOME, PLAYBACK, HISTORY, DEBUG }
 
@@ -189,21 +191,37 @@ class LiteActivity : Activity() {
         when (event.keyCode) {
             KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_BUTTON_B -> {
                 if (event.repeatCount > 0) return true
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastBackHandledAtMs < 180L) return true
+                lastBackHandledAtMs = now
+
                 when {
                     active && panelMode == PanelMode.PLAYBACK && panel.visibility == View.VISIBLE -> {
+                        // First Back closes the compact playback HUD. A second Back returns to
+                        // the receiver home page instead of trapping the viewer in playback.
                         panel.visibility = View.GONE
+                        backArmedUntilMs = now + 2_000L
                     }
-                    active -> {
-                        // Back opens the complete playback menu; it never stops the movie
-                        // just because an overlay happened to be visible.
+                    active && panelMode != PanelMode.PLAYBACK && panel.visibility == View.VISIBLE -> {
                         showPlaybackMenu()
+                        backArmedUntilMs = 0L
                         focusFirstControl()
                     }
+                    active && now <= backArmedUntilMs -> {
+                        backArmedUntilMs = 0L
+                        stopCurrentPlayback()
+                    }
+                    active -> {
+                        backArmedUntilMs = now + 2_000L
+                        Toast.makeText(this, "再按一次返回退出播放", Toast.LENGTH_SHORT).show()
+                    }
                     panelMode != PanelMode.HOME -> {
+                        backArmedUntilMs = 0L
                         showHomePanel()
                         focusFirstControl()
                     }
                     panel.visibility != View.VISIBLE -> {
+                        backArmedUntilMs = 0L
                         showHomePanel()
                         focusFirstControl()
                     }
@@ -300,6 +318,11 @@ class LiteActivity : Activity() {
         return false
     }
 
+    /**
+     * A compact TV HUD inspired by hongguoTV-next. Speed and quality are single cycling
+     * controls, rather than a grid of every possible value, so the overlay never grows to
+     * cover most of the screen on Android 5-era TVs.
+     */
     private fun showPlaybackMenu(focusKey: String? = null) {
         val model = app.model ?: return
         val playback = model.player
@@ -317,26 +340,11 @@ class LiteActivity : Activity() {
             clipChildren = false
             clipToPadding = false
         }
-        val scroll = ScrollView(this).apply {
-            isFillViewport = false
-            isFocusable = false
-            addView(
-                menuContent,
-                FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                ),
-            )
-        }
-        val maxMenuHeight = (resources.displayMetrics.heightPixels - dp(112)).coerceAtLeast(dp(280))
-        panel.addView(
-            scroll,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                maxMenuHeight,
-            ),
-        )
-        menuContent.addView(text("播放菜单", 26f, Color.WHITE, true))
+        // Do not give the ScrollView a screen-height-derived fixed height: that made an
+        // otherwise short menu appear as a nearly full-screen slab.
+        panel.addView(menuContent, fullWidthParams())
+
+        menuContent.addView(text("播放控制", 24f, Color.WHITE, true))
         val seriesTitle = playback.page?.series?.title?.takeIf { it.isNotBlank() }
             ?: model.history.list.firstOrNull { it.seriesID == playback.seriesID }?.title.orEmpty()
         menuContent.addView(
@@ -346,13 +354,13 @@ class LiteActivity : Activity() {
                     append("第 ").append(playback.number).append(" 集")
                     append(" · ").append(if (playback.video.wantsToPlay) "播放中" else "已暂停")
                 },
-                15f,
+                14f,
                 Color.rgb(210, 218, 228),
             ),
             fullWidthParams(),
         )
         if (statusOverride.startsWith("正在切换到")) {
-            menuContent.addView(text(statusOverride, 14f, Color.rgb(205, 255, 105)))
+            menuContent.addView(text(statusOverride, 13f, Color.rgb(205, 255, 105)))
         }
         menuContent.addView(spacer(8))
 
@@ -361,10 +369,15 @@ class LiteActivity : Activity() {
             playback.togglePause()
             showPlaybackMenu("pause")
         }, weightedParams())
-        transportRow.addView(button("快退 10 秒") { playback.skip(-10.0) }, weightedParams())
-        transportRow.addView(button("快进 10 秒") { playback.skip(10.0) }, weightedParams())
+        transportRow.addView(playbackButton("rewind", "快退 10 秒") {
+            playback.skip(-10.0)
+        }, weightedParams())
+        transportRow.addView(playbackButton("forward", "快进 10 秒") {
+            playback.skip(10.0)
+        }, weightedParams())
         menuContent.addView(transportRow)
 
+        menuContent.addView(spacer(4))
         val episodeRow = horizontalRow()
         episodeRow.addView(playbackButton("previous", "上一集") {
             playback.step(-1)
@@ -378,58 +391,44 @@ class LiteActivity : Activity() {
         }.apply {
             isEnabled = playback.hasNext
         }, weightedParams())
-        menuContent.addView(spacer(4))
+        episodeRow.addView(playbackButton("home", "返回首页") {
+            stopCurrentPlayback()
+        }, weightedParams())
         menuContent.addView(episodeRow)
 
-        menuContent.addView(spacer(6))
-        menuContent.addView(text("播放倍速 · 当前 ${formatSpeed(playback.speed)}", 16f, Color.WHITE, true))
-        val speedOptions = listOf(1f, 1.25f, 1.5f, 2f, 2.5f, 3f)
-        speedOptions.chunked(3).forEach { rates ->
-            val row = horizontalRow()
-            rates.forEach { rate ->
-                val selected = playback.speed == rate
-                row.addView(playbackButton("speed:${rate}", (if (selected) "✓ " else "") + formatSpeed(rate)) {
-                    playback.chooseSpeed(rate)
-                    showPlaybackMenu("speed:${rate}")
-                }, weightedParams())
-            }
-            menuContent.addView(row)
-        }
-
-        val currentQuality = playback.quality.takeIf { it > 0 }?.let { "${it}P" } ?: "解析中"
-        menuContent.addView(spacer(6))
-        menuContent.addView(text("清晰度 · 当前 $currentQuality", 16f, Color.WHITE, true))
-        val qualities = playback.qualities.filter { it > 0 }.distinct().sortedDescending()
-        if (qualities.isEmpty()) {
-            menuContent.addView(text("可选清晰度正在加载；稍后重新打开菜单即可选择。", 13f, Color.LTGRAY))
-        } else {
-            qualities.chunked(3).forEach { options ->
-                val row = horizontalRow()
-                options.forEach { quality ->
-                    val selected = playback.quality == quality
-                    row.addView(playbackButton("quality:${quality}", (if (selected) "✓ " else "") + "${quality}P") {
-                        playback.chooseQuality(quality)
-                        statusOverride = "正在切换到 ${quality}P"
-                        showPlaybackMenu("quality:${quality}")
-                    }, weightedParams())
-                }
-                menuContent.addView(row)
-            }
-        }
-
-        menuContent.addView(spacer(6))
-        val exitRow = horizontalRow()
-        exitRow.addView(button("隐藏菜单") { panel.visibility = View.GONE }, weightedParams())
-        exitRow.addView(button("停止播放") { stopCurrentPlayback() }, weightedParams())
         menuContent.addView(spacer(4))
-        menuContent.addView(
-            text("播放中始终防系统休眠；此开关决定暂停后是否继续保持常亮。", 12f, Color.LTGRAY),
-            fullWidthParams(),
-        )
-        menuContent.addView(
+        val settingsRow = horizontalRow()
+        val speedOptions = listOf(1f, 1.25f, 1.5f, 2f, 2.5f, 3f)
+        settingsRow.addView(playbackButton("speed", "倍速 · ${formatSpeed(playback.speed)}") {
+            val current = speedOptions.indexOfFirst { kotlin.math.abs(it - playback.speed) < 0.01f }
+            playback.chooseSpeed(speedOptions[(current + 1) % speedOptions.size])
+            showPlaybackMenu("speed")
+        }, weightedParams())
+
+        val qualities = playback.qualities.filter { it > 0 }.distinct().sortedDescending()
+        val currentQuality = playback.quality.takeIf { it > 0 }?.let { "${it}P" } ?: "解析中"
+        settingsRow.addView(playbackButton("quality", "清晰度 · $currentQuality") {
+            when {
+                qualities.isEmpty() -> {
+                    Toast.makeText(this, "本集清晰度还在加载，请稍后再试", Toast.LENGTH_SHORT).show()
+                }
+                qualities.size == 1 -> {
+                    Toast.makeText(this, "本集只有 ${qualities.first()}P", Toast.LENGTH_SHORT).show()
+                }
+                else -> {
+                    val current = qualities.indexOf(playback.quality).coerceAtLeast(-1)
+                    val nextQuality = qualities[(current + 1) % qualities.size]
+                    playback.chooseQuality(nextQuality)
+                    statusOverride = "正在切换到 ${nextQuality}P"
+                    showPlaybackMenu("quality")
+                }
+            }
+        }, weightedParams())
+
+        settingsRow.addView(
             playbackButton(
                 "screensaver",
-                "暂停时防屏保：${if (preventScreenSaverOnPause) "开启" else "关闭"}",
+                "暂停防屏保 · ${if (preventScreenSaverOnPause) "开" else "关"}",
             ) {
                 preventScreenSaverOnPause = !preventScreenSaverOnPause
                 getSharedPreferences("lite_display_settings", MODE_PRIVATE).edit()
@@ -438,9 +437,19 @@ class LiteActivity : Activity() {
                 applyScreenAwakePolicy()
                 showPlaybackMenu("screensaver")
             },
+            weightedParams(),
+        )
+        menuContent.addView(settingsRow)
+
+        menuContent.addView(spacer(4))
+        menuContent.addView(
+            playbackButton("hide", "收起菜单") {
+                panel.visibility = View.GONE
+                backArmedUntilMs = 0L
+            },
             fullWidthParams(),
         )
-        menuContent.addView(exitRow)
+
         if (focusKey == null) {
             focusFirstControl()
         } else {
@@ -494,6 +503,7 @@ class LiteActivity : Activity() {
     }
 
     private fun stopCurrentPlayback() {
+        backArmedUntilMs = 0L
         handoffGeneration++
         runCatching { app.model?.player?.leave() }
         statusOverride = ""
