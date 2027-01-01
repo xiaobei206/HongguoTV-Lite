@@ -321,6 +321,29 @@ class LiteActivity : Activity() {
      * controls, rather than a grid of every possible value, so the overlay never grows to
      * cover most of the screen on Android 5-era TVs.
      */
+    /**
+     * Next-style playback HUD: a slim bottom bar with a single horizontally scrollable row.
+     * Keep every action on the same focus path so older TV remotes can navigate left/right.
+     */
+    private fun setPanelPlacement(playback: Boolean) {
+        val params = (panel.layoutParams as? FrameLayout.LayoutParams)
+            ?: FrameLayout.LayoutParams(dp(560), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+        if (playback) {
+            params.width = FrameLayout.LayoutParams.MATCH_PARENT
+            params.height = FrameLayout.LayoutParams.WRAP_CONTENT
+            params.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            params.setMargins(dp(28), 0, dp(28), dp(24))
+            panel.setPadding(dp(18), dp(12), dp(18), dp(12))
+        } else {
+            params.width = dp(560)
+            params.height = FrameLayout.LayoutParams.WRAP_CONTENT
+            params.gravity = Gravity.CENTER
+            params.setMargins(0, 0, 0, 0)
+            panel.setPadding(dp(28), dp(24), dp(28), dp(24))
+        }
+        panel.layoutParams = params
+    }
+
     private fun showPlaybackMenu(focusKey: String? = null) {
         val model = app.model ?: return
         val playback = model.player
@@ -331,81 +354,112 @@ class LiteActivity : Activity() {
         }
 
         panelMode = PanelMode.PLAYBACK
+        setPanelPlacement(playback = true)
         panel.visibility = View.VISIBLE
         panel.removeAllViews()
+
         val menuContent = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             clipChildren = false
             clipToPadding = false
         }
-        // Keep the overlay wrap-content; a screen-relative fixed height made the menu look
-        // like a nearly full-screen slab even when it contained only a few controls.
         panel.addView(menuContent, fullWidthParams())
 
-        menuContent.addView(text("播放控制", 24f, Color.WHITE, true))
         val seriesTitle = playback.page?.series?.title?.takeIf { it.isNotBlank() }
             ?: model.history.list.firstOrNull { it.seriesID == playback.seriesID }?.title.orEmpty()
-        menuContent.addView(
-            text(
-                buildString {
-                    if (seriesTitle.isNotBlank()) append(seriesTitle).append(" · ")
-                    append("第 ").append(playback.number).append(" 集")
-                    append(" · ").append(if (playback.video.wantsToPlay) "播放中" else "已暂停")
-                },
-                14f,
-                Color.rgb(210, 218, 228),
-            ),
-            fullWidthParams(),
-        )
-        if (statusOverride.startsWith("正在切换到")) {
-            menuContent.addView(text(statusOverride, 13f, Color.rgb(205, 255, 105)))
+        val header = horizontalRow().apply {
+            gravity = Gravity.CENTER_VERTICAL
         }
-        menuContent.addView(spacer(8))
+        val headerText = text(
+            buildString {
+                if (seriesTitle.isNotBlank()) append(seriesTitle).append("  ·  ")
+                append("第 ").append(playback.number).append(" 集")
+                append("  ·  ").append(
+                    when {
+                        playback.state == PlayerState.Playing || app.video.exo.isPlaying -> "播放中"
+                        playback.state == PlayerState.Buffering -> "缓冲中"
+                        else -> "已暂停"
+                    },
+                )
+            },
+            14f,
+            Color.rgb(210, 218, 228),
+        ).apply {
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        header.addView(headerText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        if (statusOverride.startsWith("正在切换到")) {
+            header.addView(
+                text(statusOverride, 13f, Color.rgb(205, 255, 105)).apply {
+                    maxLines = 1
+                },
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT),
+            )
+        }
+        menuContent.addView(header, fullWidthParams())
+        menuContent.addView(spacer(6))
 
-        val transportRow = horizontalRow()
-        transportRow.addView(playbackButton("pause", if (playback.video.wantsToPlay) "暂停" else "继续播放") {
+        val controlsScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            isFillViewport = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+            clipChildren = false
+            clipToPadding = false
+        }
+        val controlsRow = horizontalRow().apply {
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        fun addControl(control: Button) {
+            control.textSize = 14f
+            control.minWidth = dp(100)
+            control.minHeight = dp(46)
+            control.setPadding(dp(10), dp(5), dp(10), dp(5))
+            controlsRow.addView(
+                control,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    marginEnd = dp(8)
+                },
+            )
+        }
+
+        addControl(playbackButton("pause", if (playback.video.wantsToPlay) "暂停" else "继续播放") {
             playback.togglePause()
             showPlaybackMenu("pause")
-        }, weightedParams())
-        transportRow.addView(playbackButton("rewind", "快退 10 秒") {
+        })
+        addControl(playbackButton("rewind", "后退 10 秒") {
             playback.skip(-10.0)
-        }, weightedParams())
-        transportRow.addView(playbackButton("forward", "快进 10 秒") {
+        })
+        addControl(playbackButton("forward", "快进 10 秒") {
             playback.skip(10.0)
-        }, weightedParams())
-        menuContent.addView(transportRow)
-
-        menuContent.addView(spacer(4))
-        val episodeRow = horizontalRow()
-        episodeRow.addView(playbackButton("previous", "上一集") {
+        })
+        addControl(playbackButton("previous", "上一集") {
             playback.step(-1)
             showPlaybackMenu("previous")
         }.apply {
             isEnabled = playback.hasPrevious
-        }, weightedParams())
-        episodeRow.addView(playbackButton("next", "下一集") {
+        })
+        addControl(playbackButton("next", "下一集") {
             playback.step(1)
             showPlaybackMenu("next")
         }.apply {
             isEnabled = playback.hasNext
-        }, weightedParams())
-        episodeRow.addView(playbackButton("home", "返回首页") {
-            stopCurrentPlayback()
-        }, weightedParams())
-        menuContent.addView(episodeRow)
+        })
 
-        menuContent.addView(spacer(4))
-        val settingsRow = horizontalRow()
         val speedOptions = listOf(1f, 1.25f, 1.5f, 2f, 2.5f, 3f)
-        settingsRow.addView(playbackButton("speed", "倍速 · ${formatSpeed(playback.speed)}") {
+        addControl(playbackButton("speed", "倍速 · ${formatSpeed(playback.speed)}") {
             val current = speedOptions.indexOfFirst { kotlin.math.abs(it - playback.speed) < 0.01f }
             playback.chooseSpeed(speedOptions[(current + 1) % speedOptions.size])
             showPlaybackMenu("speed")
-        }, weightedParams())
+        })
 
         val qualities = playback.qualities.filter { it > 0 }.distinct().sortedDescending()
         val currentQuality = playback.quality.takeIf { it > 0 }?.let { "${it}P" } ?: "解析中"
-        settingsRow.addView(playbackButton("quality", "清晰度 · $currentQuality") {
+        addControl(playbackButton("quality", "清晰度 · $currentQuality") {
             when {
                 qualities.isEmpty() -> {
                     Toast.makeText(this, "本集清晰度还在加载，请稍后再试", Toast.LENGTH_SHORT).show()
@@ -421,9 +475,9 @@ class LiteActivity : Activity() {
                     showPlaybackMenu("quality")
                 }
             }
-        }, weightedParams())
+        })
 
-        settingsRow.addView(
+        addControl(
             playbackButton(
                 "screensaver",
                 "暂停防屏保 · ${if (preventScreenSaverOnPause) "开" else "关"}",
@@ -435,18 +489,23 @@ class LiteActivity : Activity() {
                 applyScreenAwakePolicy()
                 showPlaybackMenu("screensaver")
             },
-            weightedParams(),
         )
-        menuContent.addView(settingsRow)
+        addControl(playbackButton("home", "返回首页") {
+            stopCurrentPlayback()
+        })
+        addControl(playbackButton("hide", "收起") {
+            panel.visibility = View.GONE
+            backArmedUntilMs = 0L
+        })
 
-        menuContent.addView(spacer(4))
-        menuContent.addView(
-            playbackButton("hide", "收起菜单") {
-                panel.visibility = View.GONE
-                backArmedUntilMs = 0L
-            },
-            fullWidthParams(),
+        controlsScroll.addView(
+            controlsRow,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+            ),
         )
+        menuContent.addView(controlsScroll, fullWidthParams())
 
         if (focusKey == null) {
             focusFirstControl()
@@ -765,6 +824,7 @@ class LiteActivity : Activity() {
     }
 
     private fun showHomePanel() {
+        setPanelPlacement(playback = false)
         panelMode = PanelMode.HOME
         panel.visibility = View.VISIBLE
         panel.removeAllViews()
