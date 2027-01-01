@@ -1,5 +1,12 @@
 # Release notes
 
+## v0.1.6 — 2027-01-01
+
+- Harden the playback acknowledgement path by confirming the active transfer against both the model state and ExoPlayer's live `isPlaying` signal.
+- Keep failures and cancellations tied to the current transfer; do not report success merely because a request was received.
+- Align device-info capability metadata with the actual v1 `play` / `play_ack` contract and include snake_case aliases alongside the existing camelCase acknowledgement fields.
+- Add protocol regression assertions for device-info capabilities and play acknowledgement identity fields.
+
 ## v0.1.5 — 2027-01-01
 
 - Replace the full-screen-height playback option grid with a compact TV HUD.
