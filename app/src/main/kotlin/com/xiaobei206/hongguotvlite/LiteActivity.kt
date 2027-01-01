@@ -594,6 +594,7 @@ class LiteActivity : Activity() {
             panel.addView(button("隐藏待机面板") { panel.visibility = View.GONE }, fullWidthParams())
         }
         refreshHomeDetails()
+        focusFirstControl()
     }
 
     private fun showHistoryPanel() {
