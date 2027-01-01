@@ -249,14 +249,20 @@ class LiteActivity : Activity() {
                         episode = request.episode,
                         positionMs = request.positionMs.coerceAtLeast(0L),
                     )
-                    observed is PlayerState.Failed -> TvHandoffReply(
-                        request.transferId, false, observed.message.ifBlank { "视频加载失败" },
-                        server?.deviceId.orEmpty(), state = "failed", displayName = selfName,
-                    )
-                    else -> TvHandoffReply(
-                        request.transferId, false, "电视等待视频加载超时",
-                        server?.deviceId.orEmpty(), state = "timeout", displayName = selfName,
-                    )
+                    observed is PlayerState.Failed -> {
+                        model.player.leave()
+                        TvHandoffReply(
+                            request.transferId, false, observed.message.ifBlank { "视频加载失败" },
+                            server?.deviceId.orEmpty(), state = "failed", displayName = selfName,
+                        )
+                    }
+                    else -> {
+                        model.player.leave()
+                        TvHandoffReply(
+                            request.transferId, false, "电视等待视频加载超时",
+                            server?.deviceId.orEmpty(), state = "timeout", displayName = selfName,
+                        )
+                    }
                 }
                 val elapsed = (SystemClock.elapsedRealtime() - receivedAt).coerceAtLeast(0L)
                 DebugCenter.record(
@@ -378,13 +384,14 @@ class LiteActivity : Activity() {
         }, weightedParams())
         panel.addView(row)
 
-        debugLogView = text("", 11f, Color.rgb(168, 224, 99)).apply {
+        val logView = text("", 11f, Color.rgb(168, 224, 99)).apply {
             typeface = Typeface.MONOSPACE
             setTextIsSelectable(true)
         }
+        debugLogView = logView
         panel.addView(ScrollView(this).apply {
             isFillViewport = true
-            addView(debugLogView)
+            addView(logView)
         }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(240)))
         panel.addView(spacer(4))
         panel.addView(button("返回接力待机") { showHomePanel() }, fullWidthParams())

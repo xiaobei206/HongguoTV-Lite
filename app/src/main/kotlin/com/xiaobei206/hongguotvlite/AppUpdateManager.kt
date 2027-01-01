@@ -189,7 +189,7 @@ internal object AppUpdateManager {
         require(
             parts.size == 6 &&
                 parts[1] == "xiaobei206" &&
-                parts[2] == "hongguoTV-lite" &&
+                parts[2].equals("HongguoTV-Lite", ignoreCase = true) &&
                 parts[3] == "releases" &&
                 parts[4] == "tag",
         ) { "GitHub 未将 latest 页面重定向到此仓库的正式版本页" }
